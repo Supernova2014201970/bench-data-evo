@@ -1,0 +1,177 @@
+[
+  {
+    "id": "00f7c792876740ea2bd84a043190044fd3abb1b1c832ebb4f1f5c3ea048738de",
+    "file": "libavfilter/vf_subtitles.c",
+    "line": 385,
+    "function": "init_subtitles",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "10a280cd9a9e268226c901a7b15d4910f816f4c92eb9e2bc84255b13d6cfd7e1",
+    "file": "libavfilter/vf_avgblur.c",
+    "line": 153,
+    "function": "filter_vertically_8",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "1318a9d6688ecef69b4b57b0f9e93ca50ae5cfda0e916f40ad5039fee53f52a1",
+    "file": "libavfilter/vf_minterpolate.c",
+    "line": 1065,
+    "function": "interpolate",
+    "rule": "divideByZero"
+  },
+  {
+    "id": "13b1f8082e0f528216ce3f0339fcd005ffaeb3d1758a61c419adee764e5cd43b",
+    "file": "libavfilter/vf_yadif.c",
+    "line": 137,
+    "function": "filter_edges",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "1f0a6c8bed1f2dd0e8d87b43048c0cb40e4d240fdc498b3092bad696d949770c",
+    "file": "libavfilter/vf_edgedetect.c",
+    "line": 149,
+    "function": "gaussian_blur",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "202f2fb26b91b50459479e52c77f83529487037e308f56d1ce4d5886e99ec055",
+    "file": "libavfilter/f_zmq.c",
+    "line": 196,
+    "function": "filter_frame",
+    "rule": "AccessOfUninitializedPointer"
+  },
+  {
+    "id": "2031cd0a75ee2e465dc4a4c2733d4bd6a2552c3efba1c03eef3e7ca44d3d172f",
+    "file": "libavfilter/asrc_flite.c",
+    "line": 199,
+    "function": "uninit",
+    "rule": "nullptrDeref"
+  },
+  {
+    "id": "2c1766e5664204120fb38b570f0027280921a8b15ead82bff9b9c32a363191b1",
+    "file": "libavfilter/vf_framerate.c",
+    "line": 242,
+    "function": "blend_frames16",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "31ecfee6cd591048c4f83567565009c2bec406a555d5ccf17ae48054c22f5f22",
+    "file": "libavfilter/vf_deshake.c",
+    "line": 200,
+    "function": "block_contrast",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "323232bdf8394b4525437b4146a7c9f34e6fcf2c868957dc9340dc8bb763148e",
+    "file": "libavfilter/vf_subtitles.c",
+    "line": 391,
+    "function": "init_subtitles",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "3d3c0d3ebb7f44431f143401121a0b118d91f7f4c7a095be256d8b791f0697db",
+    "file": "libavfilter/af_ladspa.c",
+    "line": 369,
+    "function": "set_control",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "3ea39a9581a7904e614f7eca492295fbfa6886fbf6e33e96769c1e5e305b386e",
+    "file": "libavfilter/aeval.c",
+    "line": 156,
+    "function": "parse_channel_expressions",
+    "rule": "nullptrDeref"
+  },
+  {
+    "id": "444a5d1c5c9bff586cffb36a5af2782866feeb658e0949ec3f5891ef9a46638e",
+    "file": "libavfilter/lavfutils.c",
+    "line": 50,
+    "function": "ff_load_image",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "489997b82003dcf0948692ba5d9bbf93efd35e763cf8422f268dd13957d35b41",
+    "file": "libavfilter/unsharp_opencl.c",
+    "line": 83,
+    "function": "compute_mask",
+    "rule": "AccessOfUninitializedPointer"
+  },
+  {
+    "id": "6cfcf138bdbfd55d4533e57c766c9345c06d82c92d95fb1f9fcf80a766c2ee8f",
+    "file": "libavfilter/vf_edgedetect.c",
+    "line": 128,
+    "function": "gaussian_blur",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "6ec934117c33add45bed5d27623a24dcb7aacc237c84810e11cc0ca465993611",
+    "file": "libavfilter/af_chorus.c",
+    "line": 134,
+    "function": "init",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "73fc0f19cf16b969da8f521c6b3d57e201073cd75b866c5f9821a1244144ce7d",
+    "file": "libavfilter/vf_curves.c",
+    "line": 398,
+    "function": "parse_psfile",
+    "rule": "freePointerNotAtStartOfBuffer"
+  },
+  {
+    "id": "86a4880c8e1da10ffaf9ceaf3e2752e9c91494e8f247a8437e57e0473331858f",
+    "file": "libavfilter/lavfutils.c",
+    "line": 101,
+    "function": "ff_load_image",
+    "rule": "AccessOfUninitializedPointer"
+  },
+  {
+    "id": "903cb83fb11a6fd1726b3c698d2da5712cc8120f3e76c729efb59fa2e0c2976b",
+    "file": "libavfilter/vf_signature.c",
+    "line": 511,
+    "function": "binary_export",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "a55d7a2c10de1e85d842914463f7c0c247385e78c52a6258a6dfd99bb1d1f444",
+    "file": "libavfilter/vf_edgedetect.c",
+    "line": 155,
+    "function": "gaussian_blur",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "a57c855cbb988dc1a3bbf066eb9446d45001e10fe5de4f1f7ef994c40dcb3eca",
+    "file": "libavfilter/vf_selectivecolor.c",
+    "line": 234,
+    "function": "parse_psfile",
+    "rule": "freePointerNotAtStartOfBuffer"
+  },
+  {
+    "id": "a5855c11efb9d07571cee1ff0edd9b98c5951b680f8f4f866d8952bc46ea8605",
+    "file": "libavfilter/vf_detelecine.c",
+    "line": 219,
+    "function": "filter_frame",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "a6d73ea4e409d7e626b09f17e332352072c44c37a0a764b00662ede993a70d3e",
+    "file": "libavfilter/vf_edgedetect.c",
+    "line": 263,
+    "function": "double_threshold",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "be7151463771ec917e8743fd6216033a981f32a5a79b58ecea45ab9b506d5f3e",
+    "file": "libavfilter/vf_detelecine.c",
+    "line": 209,
+    "function": "filter_frame",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "d1716f2600241e3fd65a3473442084e08d804cf77461e9f37f3bc03761c931d5",
+    "file": "libavfilter/vf_edgedetect.c",
+    "line": 125,
+    "function": "gaussian_blur",
+    "rule": "arrayIndexOutOfBounds"
+  }
+]

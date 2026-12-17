@@ -1,0 +1,219 @@
+[
+  {
+    "id": "05061f5c15be0637a8621305dc1be9cb02e5db8d82bacd06595522c3b1959237",
+    "file": "libavcodec/atrac3.c",
+    "line": 967,
+    "function": "atrac3_decode_init",
+    "rule": "uncheckedLoopCondition"
+  },
+  {
+    "id": "1936f34e03f00e4f191fa2f2554f7951f9a2e8e0100ed951545e03cd4725c453",
+    "file": "libavcodec/atrac3plus.c",
+    "line": 460,
+    "function": "decode_channel_wordlen",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "2810bb9ec8555ec94db51832675fa3ea4c51a401d8a64aa2e9d18140706964fe",
+    "file": "libavcodec/mpeg4videodec.c",
+    "line": 287,
+    "function": "mpeg4_decode_sprite_trajectory",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "298fdc3704000b90d62256231e912678eecd9a19961b6fa3339608c6af742be1",
+    "file": "libavcodec/fic.c",
+    "line": 419,
+    "function": "fic_decode_frame",
+    "rule": "sourceBufferAccessWithIncorrectLengthValue"
+  },
+  {
+    "id": "3535247b6cc046b343d89147ca778ec69f1ca86d8e34c5d7bb9ec773eb76e54c",
+    "file": "libavcodec/mpeg4videodec.c",
+    "line": 246,
+    "function": "mpeg4_decode_sprite_trajectory",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "40b71705f580b8a69c9b16455eb75fd32e1e1f1ea4e3957b13f8b9878119bcad",
+    "file": "libavcodec/mlpdsp.c",
+    "line": 82,
+    "function": "ff_mlp_rematrix_channel",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "4bd90c87a6d9b01bc124781e8998bd362c868ce320289846d915d063f16e2d5e",
+    "file": "libavcodec/iff.c",
+    "line": 360,
+    "function": "extract_header",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "50382c106cc92f8133f580f35d837aaee1f63ad02b3f279981e3b7e1a2de1f0d",
+    "file": "libavcodec/mlpdsp.c",
+    "line": 116,
+    "function": "ff_mlp_pack_output",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "50ab00896e6b8f1e658896887d2fa90f82321f8244aefb949c0294f27fc833c7",
+    "file": "libavcodec/mlpdsp.c",
+    "line": 120,
+    "function": "ff_mlp_pack_output",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "5d2e4f27a8ff5c6ed4c6fcb2000185d19f57c6a8038b0bb0884fc9ab14bc5f61",
+    "file": "libavcodec/diracdec.c",
+    "line": 835,
+    "function": "decode_hq_slice",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "5e712b3c7a7e262fb3e62c52ee8d6a03c0375125f88e723f8f9aa3e1a2ed749a",
+    "file": "libavcodec/ralf.c",
+    "line": 482,
+    "function": "decode_frame",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "6ad898a7b2efeed7f8d743b8d2b4222f5f559aefcc4300fdb269734b5d7bdfa2",
+    "file": "libavcodec/adpcm.c",
+    "line": 925,
+    "function": "adpcm_decode_frame",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "788d18017a37a4766906ba839762901d425dc060a6b79f72199297caaa207f12",
+    "file": "libavcodec/scpr.c",
+    "line": 268,
+    "function": "decode_unit",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "791d61d21b85792998c3b30b7b89e7eefe4a7422bc6d5cf28a4501561a86d14d",
+    "file": "libavresample/resample.c",
+    "line": 179,
+    "function": "ff_audio_resample_init",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "8210ba1302d3fc10b84a81f9c97b3cc459072c06c3b9ba282fd9e7ee0a49e978",
+    "file": "libavcodec/fic.c",
+    "line": 315,
+    "function": "fic_decode_frame",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "88a7325c126df709202a7d6cb7f45b53e378e857e321035f6078b46e9c076ee4",
+    "file": "libavcodec/xpmdec.c",
+    "line": 374,
+    "function": "xpm_decode_frame",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "8e29ca5dfd2f3d1081be1571ac332cfa675880c2f5a2b33c4c37d876a096cfc9",
+    "file": "libavcodec/mjpegdec.c",
+    "line": 616,
+    "function": "ff_mjpeg_decode_sof",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "8f5bddbfe109edfc014a0c2ccff3cf42e60a7c5e4155e9e4a3b10901de8f7f69",
+    "file": "libavcodec/crystalhd.c",
+    "line": 231,
+    "function": "opaque_list_pop",
+    "rule": "nullptrDeref"
+  },
+  {
+    "id": "928e2a85b1090d87a74caf7e2181a2961af0a7d0bb35581b023635251bf31f6f",
+    "file": "libavcodec/alsdec.c",
+    "line": 1404,
+    "function": "multiply",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "a1d0f1da4e82d54377360eeee0a4264db953e4b3154994f3fab69ae9ff5ebad8",
+    "file": "libavcodec/mlpdec.c",
+    "line": 1174,
+    "function": "read_access_unit",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "ad6514dffe587aad634b4424e174f5c96022ca762e5ed2aa607f577ca8798270",
+    "file": "libavcodec/fmvc.c",
+    "line": 479,
+    "function": "decode_frame",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "b07be6f405636d376aa90e898f12300885d858c715f4e0bcf20a92cc0959c9a5",
+    "file": "libavcodec/iff.c",
+    "line": 705,
+    "function": "decode_deep_rle32",
+    "rule": "sourceBufferAccessWithIncorrectLengthValue"
+  },
+  {
+    "id": "c7cc4522f9e6fab7164b15640717a88f8709ec468e05bc79ce1e6f8682e79024",
+    "file": "libavcodec/dsddec.c",
+    "line": 74,
+    "function": "decode_frame",
+    "rule": "divideByZero"
+  },
+  {
+    "id": "d26e69c22d2770028079f9da78eebd83eb3148b52deaf1bc76c774f958df1b7a",
+    "file": "libavcodec/tdsc.c",
+    "line": 442,
+    "function": "tdsc_decode_tiles",
+    "rule": "destinationBufferAccessWithIncorrectLengthValue"
+  },
+  {
+    "id": "d29884d30db665a3cb0958f4753be00d0d8f405d63161cc118a9120a9141ad2f",
+    "file": "libavcodec/mpeg4videodec.c",
+    "line": 335,
+    "function": "mpeg4_decode_sprite_trajectory",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "d6d3166bf54be9c528eb60cd823d81efc1f85ae74b4d59b4a2dcac2d600e45f2",
+    "file": "libavcodec/qdm2.c",
+    "line": 1244,
+    "function": "qdm2_fft_init_coefficient",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "d9e23cf5ce0b8d1127aa1e43edb8bae72febbfec4117ca67142880e2e7ec76a7",
+    "file": "libavcodec/eatqi.c",
+    "line": 136,
+    "function": "tqi_decode_frame",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "dacc0a31670ecd588c3ad817056cb77de109d355b400e6a2111e27ab23436e57",
+    "file": "libavcodec/flicvideo.c",
+    "line": 882,
+    "function": "flic_decode_frame_24BPP",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "dcdd596bf2a4d224bb8bfd80bdf6bbc137abb772909be221cb20f2effa88b006",
+    "file": "libavcodec/mlpdec.c",
+    "line": 1002,
+    "function": "generate_2_noise_channels",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "e9090c332e0346e6104c7276aaaccac626b37253e2f0a452522e73f2bedf1d01",
+    "file": "libavcodec/eatgq.c",
+    "line": 79,
+    "function": "tgq_decode_block",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "e9ec753e606ec29d6372f0804b7925d89a793978eea6cd00e75df565a9e5a158",
+    "file": "libavcodec/diracdec.c",
+    "line": 1392,
+    "function": "global_mv",
+    "rule": "integerOverflow"
+  }
+]

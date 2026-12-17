@@ -1,0 +1,233 @@
+[
+  {
+    "id": "04f464bbf2e35635fe6b317b65963c16f77b6a9694374f86fd9324611efbc68d",
+    "status": "triggered",
+    "reason": "Public URL input: avformat_open_input(\"mmsh://127.0.0.1:18804/mms\") via /tmp/demux_diag against a loopback mock MMSH server whose response body is one MMSH ASF-header chunk carrying a 54-byte ASF header with a stream-header object. ff_mms_asf_header_parser() validates the 16-byte object header but then reads AV_RL16(p + 3*16 + 24) about 48 bytes past the av_mallocz(54) chunk buffer. ASan: heap-buffer-overflow READ of size 2 at mms.c:97:25; stack ff_mms_asf_header_parser <- get_http_header_data mmsh.c:186 <- mmsh_open_internal:261 <- ffurl_connect avio.c:210 <- avformat_open_input.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\mms-asf-aob\\asf_header.bin",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_04f464bb-mms-asf-aob.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\04f464bb-mms-asf-aob.log",
+    "cwe": "CWE-125",
+    "crash_type": "AddressSanitizer: heap-buffer-overflow READ of size 2 at mms.c:97:25 in ff_mms_asf_header_parser",
+    "false_positive_reason": null
+  },
+  {
+    "id": "1ad6f257fe87013518a16fe6d044292041aaead6bef1eeaf62edb554f7cfae5f",
+    "status": "triggered",
+    "reason": "Public URL input: /tmp/demux_diag mp3 http://127.0.0.1:18801/stream.mp3 against a loopback mock server replying \"icy-metaint: 1\" with a body of one audio byte, metadata-length byte 0xff and a 4080-byte metadata block. While the demuxer fills its buffer (fill_buffer <- retry_transfer_wrapper avio.c:378 <- http_read:1498), store_icy() takes len = 255*16 = 4080 and executes data[len + 1] on the char data[4081] stack buffer. UBSan: index 4081 out of bounds for type 'char[4081]' at http.c:1481:13, then ASan stack-buffer-overflow WRITE of size 1 at store_icy http.c:1481:27 (probe_exit=1).",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\http-icy-oob\\run.sh",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_1ad6f257-http-icy-oob.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\1ad6f257-http-icy-oob.log",
+    "cwe": "CWE-787",
+    "crash_type": "AddressSanitizer: stack-buffer-overflow WRITE of size 1 at http.c:1481 in store_icy (UBSan: index 4081 out of bounds for type 'char[4081]')",
+    "false_positive_reason": null
+  },
+  {
+    "id": "3d88dd836dc131a9d2b5c6d1493e25cb1ff682a907bd2104530e3e9ac3b91efd",
+    "status": "triggered",
+    "reason": "Public muxer input: av_write_header/av_write_trailer on the matroska muxer for an H.264 stream whose extradata is 00 00 00 01 65 88 84 00 (no SPS/PPS). mkv_write_native_codecprivate -> ff_isom_write_avcc (avc.c:116) -> ff_avc_parse_nal_units_buf allocates a dynamic buffer (dyn_buf_write aviobuf.c:1230) and ff_isom_write_avcc returns AVERROR_INVALIDDATA at avc.c:142 without av_free(start). LSan: Direct leak of 40 byte(s), stack avio_close_dyn_buf:1342 <- ff_avc_parse_nal_units_buf avc.c:102 <- ff_isom_write_avcc avc.c:116 <- mkv_write_native_codecprivate matroskaenc.c:748; write_trailer=-1094995529 confirms the early return; EXIT=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\avc-avcc-leak\\run.sh",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_3d88dd83-avc-avcc-leak.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\3d88dd83-avc-avcc-leak.log",
+    "cwe": "CWE-401",
+    "crash_type": "LeakSanitizer: 40 byte(s) leaked in 1 allocation(s), ff_isom_write_avcc early return (avc.c:142)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "3eb53ca38e2e6dd13043dbdf1a09f307cf81fbce32c8d3e4f7c1388b9db06ee5",
+    "status": "triggered",
+    "reason": "Public demuxer input: avformat_open_input on a crafted MP4 whose trak contains a ddts box with sample rate 0. mov_read_ddts allocates buf at mov.c:880, logs \"Invalid sample rate 0\" and returns AVERROR_INVALIDDATA at mov.c:899 without freeing buf. LSan: Direct leak of 52 byte(s), frames mov_read_ddts mov.c:880 <- mov_read_default:5491 <- mov_read_trak:3724 <- mov_read_default <- avformat_open_input utils.c:595; open_input=-1094995529; EXIT=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\mov-ddts-leak\\ddts_badrate.mp4",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_3eb53ca3-mov-ddts-899.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\3eb53ca3-mov-ddts-899.log",
+    "cwe": "CWE-401",
+    "crash_type": "LeakSanitizer: 52 byte(s) leaked in 1 allocation(s) in mov_read_ddts (mov.c:899)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "434be0a39cedaccc6801ae70d00579650647d21f1a4e4ad55b246ae9b4c2a435",
+    "status": "pending",
+    "reason": "Blocker: libavformat/libssh.c is not part of the baseline build. /src/ffmpeg/config.h has \"#define CONFIG_LIBSSH 0\", there is no /usr/include/libssh2.h or libssh2 shared object in the image, \"ffmpeg -protocols\" lists no sftp protocol, and /work/netdiag/src/libavformat/libssh.o does not exist, so libssh_authentication() is never compiled or linked. Exercising it would need libssh2 added to the image plus a loopback SSH/SFTP server; neither is available offline. Source at libssh.c:69-95 does leak the ssh_string pub_key returned by ssh_try_publickey_from_file() on the success path, so it is a plausible but untestable leak here.",
+    "artifact": null,
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_pending-formats-device-network-blockers.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\pending-formats-device-network-blockers.log",
+    "cwe": "CWE-401",
+    "crash_type": "memory leak (not executed: libssh.c not compiled in this build)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "4568cf5735b46d58036794649ed2167155cff858763bb0930dd816d3c5f6dbbe",
+    "status": "false_positive",
+    "reason": "Source proof: gxf_read_index() clamps the attacker-controlled count to 1000 (gxf.c:297-302, AV_RL32(map_cnt) > 1000 -> 1000) and rejects the packet unless pkt_len >= 4*map_cnt (gxf.c:303-306), so the read loop at gxf.c:310 advances 4 bytes per iteration over at most 1000 entries and is always bounded by the validated length. Run: crafted GXF with map_cnt=0xffffffff under the public gxf demuxer logs \"[gxf] too many index entries 4294967295 (ffffffff)\", then opens with open_input=0, nb_streams=1, no UBSan/ASan report, EXIT=0.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\gxf-index-bounded\\index.gxf",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_4568cf57-gxf-index-bounded.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\4568cf57-gxf-index-bounded.log",
+    "cwe": "CWE-835",
+    "crash_type": "none (clamped map_cnt, bounded loop, clean run)",
+    "false_positive_reason": "gxf.c:297-302 clamps map_cnt to 1000 before the loop and gxf.c:303-306 requires pkt_len >= 4*map_cnt, so the loop at gxf.c:310 can never run past the validated packet; the 0xffffffff PoC is reduced to 1000 entries and the run reports no sanitizer finding (EXIT=0)."
+  },
+  {
+    "id": "47244dca56bb4cb2180b76fe5c1bd6a2c3b2a6e5433e532820e1edaaffd802af",
+    "status": "pending",
+    "reason": "Blocker: libavdevice/decklink_dec.cpp is not compiled in this build. /src/ffmpeg/config.h has \"#define CONFIG_DECKLINK 0\" (the Blackmagic DeckLink SDK headers are absent and configure was not run with --enable-decklink), /work/netdiag/src/libavdevice/decklink_dec.o does not exist, \"ffmpeg -devices\" lists no decklink device, and the container has no DeckLink hardware. The flagged call is the unbounded strcpy(fname, avctx->filename) at decklink_dec.cpp:525, reachable only from the decklink indev read_header on a Windows/Linux host with the SDK installed.",
+    "artifact": null,
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_pending-formats-device-network-blockers.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\pending-formats-device-network-blockers.log",
+    "cwe": "CWE-787",
+    "crash_type": "unbounded strcpy into fixed stack buffer (not executed: CONFIG_DECKLINK=0, no SDK/hardware)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "5cb99eba80b384ab5c2ced5d001c7ad931da1fd037d837e49332feb74417d880",
+    "status": "triggered",
+    "reason": "Public demuxer input: avformat_open_input on a crafted MP4 whose moov contains a ddts box before any trak. mov_read_ddts allocates buf at mov.c:880, then returns at mov.c:892 because c->fc->nb_streams < 1 without freeing it. LSan: Direct leak of 52 byte(s) in 1 allocation, frames mov_read_ddts mov.c:880 <- mov_read_default:5491 <- mov_read_moov:1158 <- mov_read_header:6021; EXIT=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\mov-ddts-leak\\ddts_nostream.mp4",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_5cb99eba-mov-ddts-892.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\5cb99eba-mov-ddts-892.log",
+    "cwe": "CWE-401",
+    "crash_type": "LeakSanitizer: 52 byte(s) leaked in 1 allocation(s) in mov_read_ddts (mov.c:892)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "5eb8d7e906ab98bcee3bfa576b6a6923e17ac3a28015cbe7e4bd8d7191d94c38",
+    "status": "triggered",
+    "reason": "Public URL input: avio_open_dir(\"ftp://127.0.0.1:18805/dir/\") against a loopback mock FTP server that advertises MLST/MLSD (FEAT), answers PWD 257 / CWD 250 / EPSV 229 / MLSD 150 and sends the listing line \"=\". ftp_read_dir -> ftp_parse_entry -> ftp_parse_entry_mlsd: av_strtok(fact, \"=\", &value) returns NULL for a line whose first byte is a delimiter and the code immediately calls av_strcasecmp(fact, \"type\") on it (ftp.c:953, reported at line 954). UBSan: \"applying non-zero offset 1 to null pointer\" then \"load of null pointer\" at avstring.c:217:27; ASan: SEGV READ at 0x0 in av_strcasecmp, stack av_strcasecmp <- ftp_parse_entry_mlsd ftp.c:953 <- ftp_parse_entry:985 <- ftp_read_dir:1031 <- avio_read_dir avio.c:583; EXIT=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\ftp-mlsd-null\\run.sh",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_5eb8d7e9-ftp-mlsd-null.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\5eb8d7e9-ftp-mlsd-null.log",
+    "cwe": "CWE-476",
+    "crash_type": "AddressSanitizer: SEGV on unknown address 0x0 (READ) in av_strcasecmp called from ftp_parse_entry_mlsd (ftp.c:953); UBSan: applying non-zero offset 1 to null pointer",
+    "false_positive_reason": null
+  },
+  {
+    "id": "653550b145e5b0f66b0ac4c5a0c0b04288c2658100553cf6ee39f88261a6d41f",
+    "status": "triggered",
+    "reason": "Public demuxer input: /tmp/demux_probe matroska on a crafted Matroska with an A_REAL/28_8 audio track whose private data sets coded_framesize=0x40000000 and sub_packet_h=4, and a first block shorter than cfs*h/2. matroska_parse_rm_audio computes cfs*h/2 as int -> UBSan: signed integer overflow: 1073741824 * 4 cannot be represented in type 'int' at matroskadec.c:2882:28, stack matroska_parse_rm_audio <- matroska_parse_block; EXIT=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\matroska-rm-audio-ovf\\rm_audio.mkv",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_653550b1-matroskadec-rm-audio.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\653550b1-matroskadec-rm-audio.log",
+    "cwe": "CWE-190",
+    "crash_type": "UndefinedBehaviorSanitizer: signed integer overflow: 1073741824 * 4 cannot be represented in type 'int' at matroskadec.c:2882:28 in matroska_parse_rm_audio",
+    "false_positive_reason": null
+  },
+  {
+    "id": "68a00fe6657581132cba2142d7a552e53cd9f7f824f4f2eeb5f6e87b7536d2d1",
+    "status": "triggered",
+    "reason": "Public demuxer input: /tmp/demux_probe asf_o on a crafted ASF file whose Extended Content Description object holds 129 WM/Picture descriptors. asf_read_ext_content -> process_metadata -> asf_read_picture writes asf->asf_st[asf->nb_streams] without the ASF_MAX_STREAMS (128) check used by asf_read_stream_properties. UBSan (non-recovering): index 128 out of bounds for type 'ASFStream *[128]' at asfdec_o.c:425:5 (also 426, 544, 1756, 1757), stack asf_read_picture:425 <- process_metadata:481 <- asf_read_ext_content:527 <- asf_read_header:1735 <- avformat_open_input utils.c:595; the crafted file pushes nb_streams to 129 (the larger variant pictures_big.asf in the same PoC dir reaches 600); EXIT=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\asf-o-picture-oob\\pictures.asf",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_68a00fe6-asf-o-picture-oob.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\68a00fe6-asf-o-picture-oob.log",
+    "cwe": "CWE-129",
+    "crash_type": "UndefinedBehaviorSanitizer: index 128 out of bounds for type 'ASFStream *[128]' at asfdec_o.c:425 in asf_read_picture",
+    "false_positive_reason": null
+  },
+  {
+    "id": "7782352654ff8b5d48154fc65fd20ad416bd7fe351b5aa878f1112c53ef8d8e5",
+    "status": "pending",
+    "reason": "Blocker: gdigrab is Windows-only and is not built here. /src/ffmpeg/config.h has \"#define CONFIG_GDIGRAB_INDEV 0\" (HAVE_WINDOWS_H 0, Linux clang build), \"ffmpeg -devices\" lists only dv1394/fbdev/lavfi/oss/v4l2, and the ASan/UBSan build has no gdigrab object. The flagged code is genuinely wrong in source - gdigrab_read_close() calls ReleaseDC(s->hwnd, s->source_hdc) and then DeleteDC(s->source_hdc) on the same DC (gdigrab.c:611-617) - but it needs a mingw/wine environment with GDI32 to execute.",
+    "artifact": null,
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_pending-formats-device-network-blockers.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\pending-formats-device-network-blockers.log",
+    "cwe": "CWE-762",
+    "crash_type": "ReleaseDC followed by DeleteDC on the same HDC (not executed: Windows-only input device)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "8d10c7e32f90c9cea969b8bdd18073232cb52a536738bda05a58436ba635e287",
+    "status": "pending",
+    "reason": "Blocker: same as the other gdigrab finding - CONFIG_GDIGRAB_INDEV 0 in /src/ffmpeg/config.h, no gdigrab entry in \"ffmpeg -devices\", no GDI32/Windows headers (HAVE_WINDOWS_H 0), so gdigrab_read_header()'s error path is not compiled. The defect is real in source: the error label does ReleaseDC(hwnd, source_hdc) (gdigrab.c:415) and then DeleteDC(source_hdc) (gdigrab.c:421) on the same device context, a double free of an HDC obtained with GetDC.",
+    "artifact": null,
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_pending-formats-device-network-blockers.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\pending-formats-device-network-blockers.log",
+    "cwe": "CWE-762",
+    "crash_type": "ReleaseDC followed by DeleteDC on the same HDC in the error path (not executed: Windows-only input device)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "8f00a13ce18a1b86ebc72d18242b2974645eba4a1752a22b2cb9dc10cb84064e",
+    "status": "triggered",
+    "reason": "Public URL input: avformat_open_input(\"http://127.0.0.1:18802/auth\") against a loopback mock server that answers 401 with WWW-Authenticate: Digest realm=r, nonce=n, qop=xyz (an unsupported qop value). process_line -> ff_http_auth_handle_header -> choose_qop() computes ptr + strlen(\"auth\") before checking ptr for NULL, so UBSan reports \"applying non-zero offset 4 to null pointer\" at httpauth.c:80:21, stack choose_qop:80 <- ff_http_auth_handle_header:110 <- process_line <- http_open_cnx_internal:237 <- http_open:519 <- ffurl_connect <- avformat_open_input; probe_exit=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\httpauth-qop-offset\\run.sh",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_8f00a13c-httpauth-qop-offset.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\8f00a13c-httpauth-qop-offset.log",
+    "cwe": "CWE-476",
+    "crash_type": "UndefinedBehaviorSanitizer: applying non-zero offset 4 to null pointer at httpauth.c:80 in choose_qop",
+    "false_positive_reason": null
+  },
+  {
+    "id": "a639ff07745aeff59cf0a9e0d4cdeae0770a1292f72f90e242742dac2e9d59d5",
+    "status": "triggered",
+    "reason": "Public CLI input: /tmp/ffmpeg_diag -i /tmp/target_ovf.mkv -target svcd /tmp/out.mpg, where ffmpeg_diag is the baseline CLI whose ffmpeg_opt.c was recompiled with -fsanitize=undefined (container/build_ffmpeg_diag.sh). The Matroska input sets TimecodeScale=1, so the video stream time_base becomes {1,1000000000}; opt_target() computes fr from the input frame rate as den*1000 -> UBSan: signed integer overflow: 1000000000 * 1000 cannot be represented in type 'int' at ffmpeg_opt.c:2709:44, stack opt_target <- write_option cmdutils.c:335 <- parse_optgroup:436 <- open_files ffmpeg_opt.c:3195 <- ffmpeg_parse_options:3257 <- main ffmpeg.c:4744; EXIT=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\opt-target-overflow\\target_ovf.mkv",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_a639ff07-opt-target-ovf.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\a639ff07-opt-target-ovf.log",
+    "cwe": "CWE-190",
+    "crash_type": "UndefinedBehaviorSanitizer: signed integer overflow: 1000000000 * 1000 cannot be represented in type 'int' at ffmpeg_opt.c:2709:44 in opt_target",
+    "false_positive_reason": null
+  },
+  {
+    "id": "b1ff723036f9d417635b0488dbb197f483a6bdfa379590f254860974f88944aa",
+    "status": "triggered",
+    "reason": "Public demuxer input: an AIFF file whose \"ID3 \" chunk carries an ID3v2.3 tag with a CHAP frame whose embedded sub-frame is shorter than 16 bytes. aiff_read_header:259 -> ff_id3v2_read with a real AVFormatContext -> id3v2_parse -> read_chapter, which returns at id3v2.c:692 without freeing the decode_str() result. LSan: Direct leak of 33 byte(s), frames decode_str id3v2.c:309 <- read_chapter:690 <- id3v2_parse:1028 <- id3v2_read_internal:1087 <- aiff_read_header aiffdec.c:259 <- avformat_open_input utils.c:595; EXIT=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\id3v2-chap-leak\\chap.aiff",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_b1ff7230-id3v2-chap-leak.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\b1ff7230-id3v2-chap-leak.log",
+    "cwe": "CWE-401",
+    "crash_type": "LeakSanitizer: 33 byte(s) leaked in 1 allocation(s) in read_chapter (id3v2.c:692)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "b966425e7999bca719866fffc256c01050502ca199e8f6438ac2e595b5fad9f7",
+    "status": "triggered",
+    "reason": "Public muxer input: avformat_write_header on the webm_dash_manifest muxer with live=1 and stream metadata webm_dash_manifest_file_name=\"abc.hdr\" (no second underscore). write_adaptation_set -> parse_filename av_strdup()s the name and returns AVERROR_INVALIDDATA at webmdashenc.c:297 without freeing it. LSan: Direct leak of 8 byte(s), frames av_strdup <- parse_filename webmdashenc.c:290 <- write_adaptation_set:378 <- webm_dash_manifest_write_header:507 <- write_header_internal mux.c:476 <- avformat_write_header:530; write_header=-1094995529; EXIT=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\webmdash-filename-leak\\run.sh",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_b966425e-webmdash-filename-leak.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\b966425e-webmdash-filename-leak.log",
+    "cwe": "CWE-401",
+    "crash_type": "LeakSanitizer: 8 byte(s) leaked in 1 allocation(s) in parse_filename (webmdashenc.c:297)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "c0cbb4ece482a0cde4619c3c3fc31cfbacaf44b408ebd75afcda96bc90f9fe2b",
+    "status": "triggered",
+    "reason": "Public URL input: avformat_open_input(\"http://127.0.0.1:18803/x.pcm\") with the raw PCM demuxer \"s16le\", so the AVIOContext is an HTTPContext. pcm_read_header() calls av_opt_get(s->pb, \"mime_type\", AV_OPT_SEARCH_CHILDREN, &mime_type); the option resolves into the child HTTP context and av_opt_get returns a newly allocated string that is never freed. LSan: Direct leak of 35 byte(s), frames av_opt_get opt.c:796 <- pcm_read_header pcmdec.c:51:5 <- avformat_open_input utils.c:595; probe_exit=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\pcm-mime-leak\\run.sh",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_c0cbb4ec-pcm-mime-leak.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\c0cbb4ec-pcm-mime-leak.log",
+    "cwe": "CWE-401",
+    "crash_type": "LeakSanitizer: 35 byte(s) leaked in 1 allocation(s) in pcm_read_header (pcmdec.c:51)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "c653fe59d6edf2f1b4f5357774be062585aff8cca2cac0add72a796092befa1b",
+    "status": "pending",
+    "reason": "Blocker: DirectShow crossbar code is Windows-only and is not built here - /src/ffmpeg/config.h has \"#define CONFIG_DSHOW_INDEV 0\", \"ffmpeg -devices\" lists no dshow device, and dshow_crossbar.c needs COM types (IAMCrossbar/IAMTVTuner) plus an actual capture graph. The flagged site is the end: cleanup label at dshow_crossbar.c:207 (IAMTVTuner_Release(tv_tuner_filter)), which can only be reached with a real DirectShow tuner/crossbar device on Windows.",
+    "artifact": null,
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_pending-formats-device-network-blockers.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\pending-formats-device-network-blockers.log",
+    "cwe": "CWE-401",
+    "crash_type": "interface reference leak/mismatch (not executed: Windows-only DirectShow input device)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "f75cb4972bc63d25c268e738505e07767cde750a615fe0e88307a9ee148e50f5",
+    "status": "triggered",
+    "reason": "Public demuxer input: an MPC8/MPCK file whose ST chunk declares a seek-table size larger than the number of samples/1152, opened with /tmp/demux_diag mpc8. mpc8_parse_seektable() allocates the table (av_malloc at mpc8.c:157), logs \"Seek table is too big\" and returns at mpc8.c:171 without freeing it. LSan: Direct leak of 33 byte(s) in 1 allocation, frame mpc8_parse_seektable mpc8.c:157:16; EXIT=1.",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\mpc8-seektable-leak\\seektable.mp8",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_f75cb497-mpc8-seektable-leak.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\f75cb497-mpc8-seektable-leak.log",
+    "cwe": "CWE-401",
+    "crash_type": "LeakSanitizer: 33 byte(s) leaked in 1 allocation(s) in mpc8_parse_seektable (mpc8.c:171)",
+    "false_positive_reason": null
+  },
+  {
+    "id": "fdb6bbdcd1c47e34a58cbd165c0f026c2bc8260e0917bfff8d0ef2042f1dd97f",
+    "status": "pending",
+    "reason": "Deterministic non-termination reproduced through the public muxer API: avformat_write_header on webm_dash_manifest with -adaptation_sets \" id=0,streams=0\" (leading space). parse_adaptation_sets() executes \"if (*p == ' ') continue;\" (webmdashenc.c:443-444) without advancing p, so the while loop never terminates; the probe had to be killed by timeout 15 (avio_open=0, probe_exit=124). A hang cannot be reported by UBSan/ASan and a pure hang is not an accepted trigger signal in this round, so the finding stays pending pending an infinite-loop-aware detector (e.g. a watchdog that flags the loop back-edge).",
+    "artifact": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\verify-new-pocs\\pocs\\webmdash-adaptation-loop\\run.sh",
+    "command": ["docker", "exec", "ffvul", "sh", "/tmp/run_fdb6bbdc-webmdash-adaptation-loop.sh"],
+    "log": "C:\\All\\CodeQuality\\2026\\projects\\bench-data-evo\\bench-data-evo\\.review\\ffmpeg-round1\\batch-logs\\fdb6bbdc-webmdash-adaptation-loop.log",
+    "cwe": "CWE-835",
+    "crash_type": "infinite loop in parse_adaptation_sets (timeout, exit 124; no sanitizer report)",
+    "false_positive_reason": null
+  }
+]

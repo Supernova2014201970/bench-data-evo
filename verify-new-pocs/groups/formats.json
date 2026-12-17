@@ -1,0 +1,149 @@
+[
+  {
+    "id": "04f464bbf2e35635fe6b317b65963c16f77b6a9694374f86fd9324611efbc68d",
+    "file": "libavformat/mms.c",
+    "line": 97,
+    "function": "ff_mms_asf_header_parser",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "1ad6f257fe87013518a16fe6d044292041aaead6bef1eeaf62edb554f7cfae5f",
+    "file": "libavformat/http.c",
+    "line": 1481,
+    "function": "store_icy",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "3d88dd836dc131a9d2b5c6d1493e25cb1ff682a907bd2104530e3e9ac3b91efd",
+    "file": "libavformat/avc.c",
+    "line": 142,
+    "function": "ff_isom_write_avcc",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "3eb53ca38e2e6dd13043dbdf1a09f307cf81fbce32c8d3e4f7c1388b9db06ee5",
+    "file": "libavformat/mov.c",
+    "line": 899,
+    "function": "mov_read_ddts",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "434be0a39cedaccc6801ae70d00579650647d21f1a4e4ad55b246ae9b4c2a435",
+    "file": "libavformat/libssh.c",
+    "line": 92,
+    "function": "libssh_authentication",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "4568cf5735b46d58036794649ed2167155cff858763bb0930dd816d3c5f6dbbe",
+    "file": "libavformat/gxf.c",
+    "line": 291,
+    "function": "gxf_read_index",
+    "rule": "uncheckedLoopCondition"
+  },
+  {
+    "id": "47244dca56bb4cb2180b76fe5c1bd6a2c3b2a6e5433e532820e1edaaffd802af",
+    "file": "libavdevice/decklink_dec.cpp",
+    "line": 525,
+    "function": "ff_decklink_read_header",
+    "rule": "unsafeMemFunc"
+  },
+  {
+    "id": "5cb99eba80b384ab5c2ced5d001c7ad931da1fd037d837e49332feb74417d880",
+    "file": "libavformat/mov.c",
+    "line": 892,
+    "function": "mov_read_ddts",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "5eb8d7e906ab98bcee3bfa576b6a6923e17ac3a28015cbe7e4bd8d7191d94c38",
+    "file": "libavformat/ftp.c",
+    "line": 954,
+    "function": "ftp_parse_entry_mlsd",
+    "rule": "nullptrDeref"
+  },
+  {
+    "id": "653550b145e5b0f66b0ac4c5a0c0b04288c2658100553cf6ee39f88261a6d41f",
+    "file": "libavformat/matroskadec.c",
+    "line": 2882,
+    "function": "matroska_parse_rm_audio",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "68a00fe6657581132cba2142d7a552e53cd9f7f824f4f2eeb5f6e87b7536d2d1",
+    "file": "libavformat/asfdec_o.c",
+    "line": 425,
+    "function": "asf_read_picture",
+    "rule": "arrayIndexOutOfBounds"
+  },
+  {
+    "id": "7782352654ff8b5d48154fc65fd20ad416bd7fe351b5aa878f1112c53ef8d8e5",
+    "file": "libavdevice/gdigrab.c",
+    "line": 614,
+    "function": "gdigrab_read_close",
+    "rule": "memoryAllocFreeMismatch"
+  },
+  {
+    "id": "8d10c7e32f90c9cea969b8bdd18073232cb52a536738bda05a58436ba635e287",
+    "file": "libavdevice/gdigrab.c",
+    "line": 421,
+    "function": "gdigrab_read_header",
+    "rule": "memoryAllocFreeMismatch"
+  },
+  {
+    "id": "8f00a13ce18a1b86ebc72d18242b2974645eba4a1752a22b2cb9dc10cb84064e",
+    "file": "libavformat/httpauth.c",
+    "line": 80,
+    "function": "choose_qop",
+    "rule": "useOutOfRangePointerOffset"
+  },
+  {
+    "id": "a639ff07745aeff59cf0a9e0d4cdeae0770a1292f72f90e242742dac2e9d59d5",
+    "file": "ffmpeg_opt.c",
+    "line": 2709,
+    "function": "opt_target",
+    "rule": "integerOverflow"
+  },
+  {
+    "id": "b1ff723036f9d417635b0488dbb197f483a6bdfa379590f254860974f88944aa",
+    "file": "libavformat/id3v2.c",
+    "line": 692,
+    "function": "read_chapter",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "b966425e7999bca719866fffc256c01050502ca199e8f6438ac2e595b5fad9f7",
+    "file": "libavformat/webmdashenc.c",
+    "line": 297,
+    "function": "parse_filename",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "c0cbb4ece482a0cde4619c3c3fc31cfbacaf44b408ebd75afcda96bc90f9fe2b",
+    "file": "libavformat/pcmdec.c",
+    "line": 51,
+    "function": "pcm_read_header",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "c653fe59d6edf2f1b4f5357774be062585aff8cca2cac0add72a796092befa1b",
+    "file": "libavdevice/dshow_crossbar.c",
+    "line": 207,
+    "function": "dshow_try_setup_crossbar_options",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "f75cb4972bc63d25c268e738505e07767cde750a615fe0e88307a9ee148e50f5",
+    "file": "libavformat/mpc8.c",
+    "line": 171,
+    "function": "mpc8_parse_seektable",
+    "rule": "memoryLeak"
+  },
+  {
+    "id": "fdb6bbdcd1c47e34a58cbd165c0f026c2bc8260e0917bfff8d0ef2042f1dd97f",
+    "file": "libavformat/webmdashenc.c",
+    "line": 444,
+    "function": "parse_adaptation_sets",
+    "rule": "uncheckedLoopCondition"
+  }
+]
