@@ -4,11 +4,10 @@
 
 ## 1. 基线标识 iid
 
-对每条告警只取以下四个字段（来自工具 `result.json` 的 `defect_list`）：
+基线身份只取以下三个字段（来自工具 `result.json` 的 `defect_list`）：
 
 ```json
 {
-  "defect_id": "CWD-1296",
   "file_path": "libavcodec/diracdec.c",
   "function_name": "global_mv",
   "line": "1392"
@@ -18,9 +17,10 @@
 规范化后按固定顺序计算：
 
 ```text
-iid = sha256(json([defect_id, file_path, function_name, line]))[:32]
+iid = sha256(json([file_path, function_name, line]))[:32]
 ```
 
+- `defect_id` 不参与基线身份匹配；
 - `file_path` 统一把反斜杠转换为 `/`；
 - `line` 统一转成字符串并去空白；
 - 同一个仓库内 iid 唯一；跨工具出现相同 iid 时合并为同一条告警，所有来源保留在 `sources` 中。
@@ -28,8 +28,8 @@ iid = sha256(json([defect_id, file_path, function_name, line]))[:32]
 ## 2. 台账文件
 
 ```text
-<target_dir>/baseline.json                 全局持久台账（跨版本复用）
-<target_dir>/<update_version>/_baseline.json  本次版本完成后的台账快照
+<target_dir>/latest_data/baseline.json            最新持久台账（跨版本复用）
+<target_dir>/<update_version>/baseline.json      本次版本完成后的台账快照（历史版本保持不变）
 ```
 
 结构：

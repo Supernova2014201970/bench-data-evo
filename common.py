@@ -68,10 +68,9 @@ def line_value(value):
         return text
 
 
-def iid_for(defect_id, file_path, function_name, line):
-    """Stable alert identity from the four required baseline fields."""
+def iid_for(file_path, function_name, line):
+    """Stable alert identity from file_path, function_name and line."""
     payload = [
-        str(defect_id).strip(),
         str(file_path).replace("\\", "/").strip(),
         str(function_name).strip(),
         str(line).strip(),

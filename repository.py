@@ -82,6 +82,7 @@ class FileTransaction:
     def __init__(self, root):
         self.root = Path(root)
         self._backup = {}
+        self._dir_backups = {}
 
     def backup(self, path):
         path = Path(path)
@@ -89,6 +90,21 @@ class FileTransaction:
         if key in self._backup:
             return
         self._backup[key] = path.read_bytes() if path.is_file() else None
+
+    def backup_tree(self, directory):
+        """Remember all files currently in a directory, including new-file cleanup."""
+        directory = Path(directory)
+        if not directory.is_dir():
+            return
+        key = str(directory)
+        if key in self._dir_backups:
+            return
+        files = {}
+        for path in sorted(directory.rglob("*")):
+            if path.is_file():
+                files[str(path)] = True
+                self.backup(path)
+        self._dir_backups[key] = files
 
     def write_text(self, path, text):
         path = Path(path)
@@ -115,10 +131,25 @@ class FileTransaction:
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
+        for key, files in self._dir_backups.items():
+            root = Path(key)
+            if not root.is_dir():
+                continue
+            for path in sorted(root.rglob("*"), reverse=True):
+                if path.is_file() and str(path) not in files:
+                    path.unlink()
+            for path in sorted(root.rglob("*"), reverse=True):
+                if path.is_dir():
+                    try:
+                        path.rmdir()
+                    except OSError:
+                        pass
         self._backup = {}
+        self._dir_backups = {}
 
     def commit(self):
         self._backup = {}
+        self._dir_backups = {}
 
 
 def repo_key_from_dir(path):
@@ -313,6 +344,56 @@ def load_catalog(repo_dir):
     require(isinstance(catalog, dict), f"Invalid vulnerabilities.json: {path}")
     catalog.setdefault("vulnerabilities", [])
     return catalog, path
+
+
+def find_catalog_entry(catalog, entry_id):
+    """Return the catalog entry with ``entry_id`` (or None)."""
+    for entry in catalog.get("vulnerabilities", []):
+        if str(entry.get("id")) == str(entry_id):
+            return entry
+    return None
+
+
+def catalog_entry_has_poc_and_case(repo_dir, entry):
+    """Check whether an existing catalog entry already has a usable PoC and case row.
+
+    Legacy entries may not carry ``origin.poc``; for those, fall back to the
+    conventional ``payload/pocs/<entry_id>/poc`` path.
+    """
+    if not isinstance(entry, dict):
+        return False, "", ""
+    repo_dir = Path(repo_dir)
+    payload = repo_dir / "payload"
+    entry_id = str(entry.get("id") or "")
+    origin = entry.get("origin") if isinstance(entry.get("origin"), dict) else {}
+    poc_rel = str(origin.get("poc") or "").replace("\\", "/").strip()
+    if not poc_rel and entry_id:
+        candidate = f"pocs/{entry_id}/poc"
+        if (payload / candidate).is_file():
+            poc_rel = candidate
+    if not poc_rel or not (payload / poc_rel).is_file():
+        return False, poc_rel, ""
+    has_case = False
+    cases_path = payload / "cases.tsv"
+    if cases_path.is_file():
+        for line in cases_path.read_text(encoding="utf-8").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            if fields and fields[0] == entry_id:
+                has_case = True
+                break
+    patch_rel = ""
+    patch_value = entry.get("patch")
+    if isinstance(patch_value, str):
+        patch_rel = patch_value
+    elif isinstance(origin.get("patch"), str):
+        patch_rel = origin.get("patch")
+    if patch_rel:
+        patch_rel = patch_rel.replace("\\", "/").strip()
+        if not (payload / patch_rel).is_file():
+            patch_rel = ""
+    return has_case, poc_rel, patch_rel
 
 
 def write_poc(txn, repo_dir, local_id, source_path):
@@ -522,7 +603,8 @@ def repair_image(repo_dir, txn):
         return {"applicable": False, "changed": [], "skipped": []}
 
     def normalize_text(path, label):
-        text = path.read_text(encoding="utf-8")
+        # Read bytes so Windows text-mode newline translation does not hide CRLF.
+        text = path.read_bytes().decode("utf-8")
         normalized = text.replace("\r\n", "\n").replace("\r", "\n")
         if normalized != text:
             txn.write_text(path, normalized)

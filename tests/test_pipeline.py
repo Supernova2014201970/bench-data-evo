@@ -5,7 +5,9 @@ import stat
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -19,7 +21,8 @@ FEEDBACK_MOCK = ROOT.parent / "feedback-mock"
 VERSION = "12-14"
 
 
-def make_repo(latest_root, repo, fail_verification=False):
+def make_repo(latest_root, repo, fail_verification=False, fail_build_download=False,
+              fail_build_until_image_file=None, verify_all_clean_ids=()):
     repo_dir = Path(latest_root) / f"{repo}-vul"
     payload = repo_dir / "payload"
     (payload / "pocs").mkdir(parents=True, exist_ok=True)
@@ -38,13 +41,23 @@ def make_repo(latest_root, repo, fail_verification=False):
         "# localId\tdecoder\tsanitizer\talert\texpect_frame\tpoc\tpatch\tfix_commit\n",
         encoding="utf-8",
     )
+    download_fail_line = (
+        "RUN echo 'curl: (56) OpenSSL SSL_read: unexpected eof while reading' >&2; exit 56\n"
+        if fail_build_download else ""
+    )
+    image_marker_line = (
+        f"RUN test -f /image/{fail_build_until_image_file}\n"
+        if fail_build_until_image_file else ""
+    )
     (repo_dir / "image" / "Dockerfile").write_text(
         "FROM ubuntu:22.04\n"
         "COPY payload/ /payload/\n"
         "COPY scripts/ /opt/ffdt/\n"
+        "COPY image/ /image/\n"
         "ENV PAYLOAD=/payload\n"
         "RUN chmod +x /opt/ffdt/*.sh\n"
         "ENV PATH=/opt/ffdt:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
+        + download_fail_line + image_marker_line +
         "RUN test \"$(ls -d /payload/pocs/*/poc | wc -l)\" = 0\n"
         "RUN test \"$(ls /payload/patches/*.patch | wc -l)\" = 0\n"
         "RUN test \"$(awk -F'\\t' '!/^#/ && NF >= 8' /payload/cases.tsv | wc -l)\" = 0\n",
@@ -81,6 +94,18 @@ printf '{"pass": %s, "fail": %s, "results": []}\\n' "$clean" "$crash" > "$report
 printf 'clean=%s crash=%s\\n' "$clean" "$crash"
 [ "$ok" -eq 1 ]
 """
+    if verify_all_clean_ids:
+        rules = "".join(
+            f'    {case_id}) echo "CLEAN {case_id} mock undefined"; '
+            "clean=$((clean+1)); ok=0; continue;;\n"
+            for case_id in verify_all_clean_ids
+        )
+        clean_cases = '  case "$id" in\n' + rules + "  esac\n"
+        verify_script = verify_script.replace(
+            '  if [ -f "$PAYLOAD/$poc" ]; then crash=$((crash+1)); else clean=$((clean+1)); ok=0; fi\n',
+            clean_cases
+            + '  if [ -f "$PAYLOAD/$poc" ]; then crash=$((crash+1)); else clean=$((clean+1)); ok=0; fi\n',
+        )
     one_script = """#!/bin/bash
 set -uo pipefail
 report=reports
@@ -156,6 +181,14 @@ def _mock_payload(root, collections, kind="default"):
                     "iid": by_location("ffmpeg", "libavcodec/mlpdsp.c", "116"),
                     "classification": "disputed",
                     "reason": "missing real sample; kept under tolerant policy",
+                    "attempts": [
+                        {
+                            "poc_path": "pocs/mock.bin",
+                            "command": "verify-one.sh",
+                            "result": "CLEAN",
+                            "note": "mock fixture",
+                        }
+                    ],
                 },
                 {
                     "iid": by_location("ffmpeg", "libavcodec/mlpdsp.c", "120"),
@@ -246,6 +279,71 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(data["repo"], repo)
                 self.assertEqual(len(data["alerts"]), len(self.collections[repo]["alerts"]))
             self.assertIn("openssl", [item["repo"] for item in report["skipped_repos"]])
+
+    def test_download_failure_downgrades_triggered_like_disputed(self):
+        for tolerant, expected_valid in ((True, 2), (False, 0)):
+            with self.subTest(tolerant=tolerant), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                target = root / "vul"
+                ff_repo = make_repo(
+                    target / "latest_data", "ffmpeg", fail_build_download=True
+                )
+                make_repo(target / "latest_data", "imagemagick")
+                mock_path, ff_alerts, _ = _mock_payload(root, self.collections)
+
+                report = pipeline.run_update(
+                    FEEDBACK_MOCK, VERSION, target, tolerant=tolerant,
+                    agent="mock", mock_results=mock_path,
+                )
+                self.assertFalse(report["errors"])
+                ff_summary = _find_repo(report, "ffmpeg")
+                self.assertEqual(ff_summary["verification"]["status"], "fail")
+                self.assertEqual(ff_summary["verification"]["failure_kind"], "download")
+                self.assertEqual(
+                    len(ff_summary["verification"]["downgraded_to_disputed"]), 1
+                )
+                self.assertEqual(ff_summary["valid_count"], expected_valid)
+                self.assertEqual(ff_summary["invalid_count"], 3 - expected_valid)
+                self.assertEqual(ff_summary["published"]["pocs_written"], 0)
+                self.assertEqual(
+                    ff_summary["published"]["entries_total"], 2 if tolerant else 0
+                )
+                self.assertEqual(
+                    ff_summary["published"]["disputed_entries"], 2 if tolerant else 0
+                )
+
+                catalog = read_json(ff_repo / "payload" / "vulnerabilities.json")
+                if tolerant:
+                    self.assertEqual(len(catalog["vulnerabilities"]), 2)
+                    for entry in catalog["vulnerabilities"]:
+                        self.assertEqual(entry["origin"]["classification"], "disputed")
+                        self.assertFalse(entry["origin"]["verified"])
+                        self.assertTrue(entry["origin"]["disputed"])
+                        self.assertTrue(entry["origin"]["tolerant_valid"])
+                        self.assertFalse(entry["origin"]["has_poc"])
+                else:
+                    self.assertEqual(catalog["vulnerabilities"], [])
+
+                baseline = read_json(target / "latest_data" / "baseline.json")
+                record = baseline["repos"]["ffmpeg"][ff_alerts[0]["iid"]]
+                self.assertEqual(record["classification"], "disputed")
+                self.assertEqual(
+                    record["status"], "valid" if tolerant else "invalid"
+                )
+                self.assertEqual(record["downgraded_from"], "triggered")
+                self.assertFalse(record["has_poc"])
+                self.assertIn("downloading a dependency", record["downgrade_reason"])
+
+                analysis = read_json(target / VERSION / "_analysis" / "ffmpeg.json")
+                item = next(
+                    r for r in analysis["alerts"] if r["iid"] == ff_alerts[0]["iid"]
+                )
+                self.assertEqual(item["classification"], "disputed")
+                self.assertEqual(item["downgraded_from"], "triggered")
+                self.assertFalse(item["has_poc"])
+                self.assertTrue(item["poc_source"])
+                self.assertEqual(item["agent_result"]["classification"], "triggered")
+                self.assertTrue((target / VERSION / "_analysis" / "summary.md").is_file())
 
     def test_full_flow_tolerant_with_feedback_mock(self):
         with tempfile.TemporaryDirectory() as td:
@@ -341,7 +439,7 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(ff_summary["analysis"]["status"], "ok")
             self.assertEqual(ff_summary["analysis"]["summary"]["triggered"], 1)
 
-            baseline = read_json(target / "baseline.json")
+            baseline = read_json(target / "latest_data" / "baseline.json")
             ff_baseline = baseline["repos"]["ffmpeg"]
             self.assertTrue(any(rec.get("has_poc") and rec.get("reason") for rec in ff_baseline.values()))
             self.assertTrue(any(rec.get("reason") == "missing real sample; kept under tolerant policy" for rec in ff_baseline.values()))
@@ -380,7 +478,7 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue((snapshot / "payload" / triggered["origin"]["poc"]).is_file())
 
             # Baseline records valid/invalid conclusions; final alert list reflects them.
-            baseline = read_json(target / "baseline.json")
+            baseline = read_json(target / "latest_data" / "baseline.json")
             ff_base = baseline["repos"]["ffmpeg"]
             self.assertEqual(len(ff_base), 3)
             statuses = sorted(record["status"] for record in ff_base.values())
@@ -390,7 +488,7 @@ class PipelineTests(unittest.TestCase):
                 sorted(alert["baseline_status"] for alert in final_alerts),
                 ["invalid", "valid", "valid"],
             )
-            self.assertTrue((target / VERSION / "_baseline.json").is_file())
+            self.assertTrue((target / VERSION / "baseline.json").is_file())
             self.assertTrue((target / VERSION / "_agent" / "ffmpeg" / "task.json").is_file())
             self.assertTrue((target / VERSION / "_agent" / "ffmpeg" / "result.json").is_file())
             self.assertTrue((target / VERSION / "_update-report.json").is_file())
@@ -406,6 +504,20 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(ff2["already_valid"], 2)
             self.assertEqual(ff2["already_invalid"], 1)
             self.assertEqual(ff2["published"]["entries_total"], 0)
+            # Even when all alerts are already in baseline, triggered cases
+            # are still verified in the target Docker image and stamped.
+            self.assertEqual(ff2["verification"]["status"], "pass")
+            baseline2 = read_json(target / "latest_data" / "baseline.json")
+            triggered_records = [
+                record for record in baseline2["repos"]["ffmpeg"].values()
+                if record.get("status") == "valid"
+                and record.get("classification") == "triggered"
+            ]
+            self.assertEqual(len(triggered_records), 1)
+            for record in triggered_records:
+                verification_meta = record.get("image_verification") or {}
+                self.assertTrue(verification_meta.get("passed"))
+                self.assertEqual(verification_meta.get("runner"), "docker")
             self.assertEqual(len(read_json(ff_repo / "payload" / "vulnerabilities.json")["vulnerabilities"]), 2)
             rows2 = [
                 line for line in (ff_repo / "payload" / "cases.tsv").read_text(encoding="utf-8").splitlines()
@@ -436,7 +548,7 @@ class PipelineTests(unittest.TestCase):
             entries = read_json(ff_repo / "payload" / "vulnerabilities.json")["vulnerabilities"]
             self.assertEqual(len(entries), 1)
             self.assertEqual(entries[0]["origin"]["classification"], "triggered")
-            baseline = read_json(target / "baseline.json")
+            baseline = read_json(target / "latest_data" / "baseline.json")
             disputed = [
                 record for record in baseline["repos"]["ffmpeg"].values()
                 if record["classification"] == "disputed"
@@ -463,6 +575,21 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("--retry 5", repaired)
         self.assertIn("--retry-all-errors", repaired)
         self.assertEqual(repository._repair_dockerfile_downloads(repaired), repaired)
+
+    def test_repair_image_normalizes_crlf_scripts(self):
+        import repository
+        with tempfile.TemporaryDirectory() as td:
+            repo_dir = make_repo(Path(td) / "latest_data", "imagemagick")
+            lib = repo_dir / "scripts" / "lib.sh"
+            lib.write_bytes(lib.read_bytes().replace(b"\n", b"\r\n"))
+            self.assertIn(b"\r\n", lib.read_bytes())
+
+            txn = repository.FileTransaction(repo_dir)
+            result = repository.repair_image(repo_dir, txn)
+            txn.commit()
+
+            self.assertNotIn(b"\r\n", lib.read_bytes())
+            self.assertIn("scripts/lib.sh", result["changed"])
 
     def test_sync_snapshot_replaces_readonly_destination_and_stale_temp(self):
         import repository
@@ -494,46 +621,497 @@ class PipelineTests(unittest.TestCase):
             )
             self.assertFalse(stale.exists())
 
-    def test_verification_failure_rolls_back_latest_and_baseline(self):
+    def test_verification_failure_salvages_triggered_as_disputed(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             target = root / "vul"
             ff_repo = make_repo(target / "latest_data", "ffmpeg", fail_verification=True)
-            mock_path, _, _ = _mock_payload(root, self.collections)
-            before_catalog = (ff_repo / "payload" / "vulnerabilities.json").read_text(encoding="utf-8")
-            before_cases = (ff_repo / "payload" / "cases.tsv").read_text(encoding="utf-8")
-            before_docker = (ff_repo / "image" / "Dockerfile").read_text(encoding="utf-8")
+            mock_path, ff_alerts, _ = _mock_payload(root, self.collections)
             report = pipeline.run_update(
                 FEEDBACK_MOCK, VERSION, target, tolerant=True,
                 agent="mock", mock_results=mock_path,
             )
-            self.assertEqual(len(report["errors"]), 1)
-            failed = _find_repo(report, "ffmpeg")
-            self.assertEqual(failed["status"], "failed")
-            self.assertTrue(failed["started_at"])
-            self.assertTrue(failed["finished_at"])
-            self.assertGreaterEqual(failed["duration_seconds"], 0)
-            self.assertEqual((ff_repo / "payload" / "vulnerabilities.json").read_text(encoding="utf-8"), before_catalog)
-            self.assertEqual((ff_repo / "payload" / "cases.tsv").read_text(encoding="utf-8"), before_cases)
-            self.assertEqual((ff_repo / "image" / "Dockerfile").read_text(encoding="utf-8"), before_docker)
-            self.assertFalse((ff_repo / "payload" / "pocs").exists() and any((ff_repo / "payload" / "pocs").rglob("poc")))
-            baseline = read_json(target / "baseline.json")
-            self.assertNotIn("ffmpeg", baseline["repos"])
-            self.assertFalse((target / VERSION / "ffmpeg-vul").exists())
-            alerts = read_json(target / VERSION / "_alerts" / "ffmpeg.json")["alerts"]
-            self.assertTrue(all(alert["baseline_status"] == "unrecognized" for alert in alerts))
-            # Agent analysis survives verification failure/rollback.
+            self.assertEqual(report["errors"], [])
+            ff_summary = _find_repo(report, "ffmpeg")
+            self.assertEqual(ff_summary["status"], "ok")
+            self.assertEqual(ff_summary["verification"]["status"], "fail")
+            self.assertEqual(ff_summary["verification"]["fallback"], "partial_salvage")
+            self.assertEqual(
+                ff_summary["verification"]["downgraded_to_disputed"],
+                [ff_alerts[0]["iid"]],
+            )
+            self.assertEqual(ff_summary["verification"]["kept_triggered"], [])
+            self.assertEqual(ff_summary["valid_count"], 2)
+            self.assertEqual(ff_summary["invalid_count"], 1)
+            self.assertEqual(ff_summary["published"]["pocs_written"], 0)
+            self.assertEqual(ff_summary["published"]["entries_total"], 2)
+            self.assertEqual(ff_summary["published"]["disputed_entries"], 2)
+
+            baseline = read_json(target / "latest_data" / "baseline.json")
+            record = baseline["repos"]["ffmpeg"][ff_alerts[0]["iid"]]
+            self.assertEqual(record["classification"], "disputed")
+            self.assertEqual(record["status"], "valid")
+            self.assertEqual(record["downgraded_from"], "triggered")
+            self.assertFalse(record["has_poc"])
+            self.assertIn("suspected/disputed", record["downgrade_reason"])
+            self.assertTrue((target / VERSION / "ffmpeg-vul").exists())
+            self.assertFalse(
+                any((ff_repo / "payload" / "pocs").rglob("poc"))
+            )
+
             analysis = read_json(target / VERSION / "_analysis" / "ffmpeg.json")
-            self.assertEqual(analysis["status"], "failed")
-            self.assertIn("verification failed", analysis["error"])
-            reasons = {
-                record["classification"]: record["reason"]
-                for record in analysis["alerts"] if record["processed_this_run"]
-            }
-            self.assertEqual(reasons["triggered"], "outermost PoC reproduces the overflow")
-            self.assertEqual(reasons["disputed"], "missing real sample; kept under tolerant policy")
-            self.assertEqual(reasons["false_positive"], "no externally reachable path")
+            self.assertEqual(analysis["status"], "ok")
+            item = next(
+                r for r in analysis["alerts"] if r["iid"] == ff_alerts[0]["iid"]
+            )
+            self.assertEqual(item["classification"], "disputed")
+            self.assertEqual(item["downgraded_from"], "triggered")
+            self.assertFalse(item["has_poc"])
+            self.assertTrue(item["poc_source"])
             self.assertTrue((target / VERSION / "_analysis" / "summary.md").is_file())
+
+    def test_merged_agent_repairs_image_and_verification_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "vul"
+            ff_repo = make_repo(
+                target / "latest_data", "ffmpeg",
+                fail_build_until_image_file="agent_fixed",
+            )
+            mock_path, _, _ = _mock_payload(root, self.collections)
+            data = read_json(mock_path)
+            base_results = data["ffmpeg"]["results"]
+            data["ffmpeg"] = {
+                "attempts": [
+                    {"results": base_results},
+                    {
+                        "results": base_results,
+                        "image_repairs": [{
+                            "op": "write_text",
+                            "path": "image/agent_fixed",
+                            "content": "fixed\n",
+                        }],
+                    },
+                ]
+            }
+            write_json(mock_path, data)
+            report = pipeline.run_update(
+                FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                agent="mock", mock_results=mock_path,
+            )
+            self.assertEqual(report["errors"], [])
+            ff_summary = _find_repo(report, "ffmpeg")
+            self.assertEqual(ff_summary["verification"]["status"], "pass")
+            self.assertEqual(len(ff_summary["agent_attempts"]), 2)
+            self.assertEqual(ff_summary["agent_attempts"][0]["status"], "failed")
+            self.assertEqual(ff_summary["agent_attempts"][1]["status"], "pass")
+            self.assertIn(
+                "image/agent_fixed",
+                ff_summary["agent_attempts"][1]["image_changes"],
+            )
+            retry_dir = target / VERSION / "_agent" / "ffmpeg" / "attempt-2"
+            self.assertTrue((retry_dir / "task.json").is_file())
+            self.assertTrue((retry_dir / "result.json").is_file())
+            self.assertTrue((retry_dir / "previous_result.json").is_file())
+            self.assertTrue((retry_dir / "logs" / "docker-build.log").is_file())
+            self.assertTrue((ff_repo / "image" / "agent_fixed").is_file())
+
+    def test_merged_agent_changes_roll_back_when_verification_still_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "vul"
+            ff_repo = make_repo(target / "latest_data", "ffmpeg", fail_verification=True)
+            mock_path, ff_alerts, _ = _mock_payload(root, self.collections)
+            data = read_json(mock_path)
+            base_results = data["ffmpeg"]["results"]
+            data["ffmpeg"] = {
+                "attempts": [
+                    {"results": base_results},
+                    {
+                        "results": base_results,
+                        "image_repairs": [{
+                            "op": "write_text",
+                            "path": "image/agent_created.txt",
+                            "content": "temporary\n",
+                        }],
+                    },
+                ]
+            }
+            write_json(mock_path, data)
+            report = pipeline.run_update(
+                FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                agent="mock", mock_results=mock_path,
+                max_agent_attempts=2,
+            )
+            self.assertEqual(report["errors"], [])
+            self.assertFalse((ff_repo / "image" / "agent_created.txt").exists())
+            baseline = read_json(target / "latest_data" / "baseline.json")
+            record = baseline["repos"]["ffmpeg"][ff_alerts[0]["iid"]]
+            self.assertEqual(record["classification"], "disputed")
+            self.assertEqual(record["status"], "valid")
+            self.assertEqual(record["downgraded_from"], "triggered")
+            ff_summary = _find_repo(report, "ffmpeg")
+            self.assertEqual(ff_summary["verification"]["fallback"], "partial_salvage")
+            self.assertEqual(
+                [a["status"] for a in ff_summary["agent_attempts"]],
+                ["failed", "salvage_downgrade"],
+            )
+
+    def test_verification_partial_salvage_keeps_triggerable_pocs(self):
+        iids = {
+            (alert["file_path"], str(alert["line"])): alert["iid"]
+            for alert in self.collections["ffmpeg"]["alerts"]
+        }
+        kept_iid = iids[("libavcodec/alsdec.c", "1404")]
+        clean_iid = iids[("libavcodec/mlpdsp.c", "116")]
+        clean_local = f"upd-{clean_iid[:16]}"
+        for tolerant in (True, False):
+            with self.subTest(tolerant=tolerant), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                target = root / "vul"
+                ff_repo = make_repo(
+                    target / "latest_data", "ffmpeg",
+                    verify_all_clean_ids=(clean_local,),
+                )
+                mock_path, ff_alerts, _ = _mock_payload(root, self.collections)
+                data = read_json(mock_path)
+                results = data["ffmpeg"]["results"]
+                second = dict(results[1])
+                second.update({
+                    "classification": "triggered",
+                    "reason": "second outermost PoC triggers",
+                    "poc_path": results[0]["poc_path"],
+                    "patch_path": results[0]["patch_path"],
+                    "fix_commit": results[0]["fix_commit"],
+                })
+                second.setdefault("entry", {
+                    "crash_type": "UndefinedBehaviorSanitizer: signed integer overflow",
+                    "description": "Second reachable overflow",
+                })
+                results[1] = second
+                data["ffmpeg"]["results"] = results
+                write_json(mock_path, data)
+
+                report = pipeline.run_update(
+                    FEEDBACK_MOCK, VERSION, target, tolerant=tolerant,
+                    agent="mock", mock_results=mock_path,
+                )
+                self.assertEqual(report["errors"], [])
+                ff_summary = _find_repo(report, "ffmpeg")
+                verification = ff_summary["verification"]
+                self.assertEqual(verification["status"], "fail")
+                self.assertEqual(verification["fallback"], "partial_salvage")
+                self.assertEqual(verification["kept_triggered"], [kept_iid])
+                self.assertEqual(
+                    verification["downgraded_to_disputed"], [clean_iid]
+                )
+                self.assertEqual(verification["failed_case_ids"], [clean_local])
+                self.assertTrue(
+                    (target / VERSION / "_reports" / "ffmpeg" / "verify-all.log").is_file()
+                )
+
+                baseline = read_json(target / "latest_data" / "baseline.json")
+                kept_record = baseline["repos"]["ffmpeg"][kept_iid]
+                self.assertEqual(kept_record["classification"], "triggered")
+                self.assertEqual(kept_record["status"], "valid")
+                self.assertTrue(kept_record["has_poc"])
+                clean_record = baseline["repos"]["ffmpeg"][clean_iid]
+                self.assertEqual(clean_record["classification"], "disputed")
+                self.assertEqual(clean_record["downgraded_from"], "triggered")
+                self.assertEqual(
+                    clean_record["status"], "valid" if tolerant else "invalid"
+                )
+                self.assertFalse(clean_record["has_poc"])
+
+                catalog = read_json(ff_repo / "payload" / "vulnerabilities.json")
+                by_origin_class = [
+                    entry["origin"]["classification"]
+                    for entry in catalog["vulnerabilities"]
+                ]
+                if tolerant:
+                    self.assertEqual(sorted(by_origin_class), ["disputed", "triggered"])
+                    self.assertEqual(ff_summary["valid_count"], 2)
+                    self.assertEqual(ff_summary["invalid_count"], 1)
+                else:
+                    self.assertEqual(by_origin_class, ["triggered"])
+                    self.assertEqual(ff_summary["valid_count"], 1)
+                    self.assertEqual(ff_summary["invalid_count"], 2)
+                self.assertEqual(ff_summary["published"]["pocs_written"], 1)
+                self.assertEqual(ff_summary["published"]["cases_written"], 1)
+                pocs = list((ff_repo / "payload" / "pocs").rglob("poc"))
+                self.assertEqual(len(pocs), 1)
+                cases_text = (ff_repo / "payload" / "cases.tsv").read_text(encoding="utf-8")
+                case_rows = [
+                    line for line in cases_text.splitlines()
+                    if line and not line.startswith("#")
+                ]
+                self.assertEqual(len(case_rows), 1)
+                self.assertIn(f"upd-{kept_iid[:16]}", case_rows[0])
+
+    def test_failed_case_ids_parses_verify_one_by_one_fail_lines(self):
+        import verification
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / "verify-one-by-one.log"
+            log.write_text(
+                "PASS upd-keep patch.patch\n"
+                "FAIL upd-bad1 patch.patch\n"
+                "FAIL upd-bad2 patch.patch\n"
+                "pass=1 fail=2\n",
+                encoding="utf-8",
+            )
+            result = {
+                "verify_one_by_one": {"log": str(log)},
+            }
+            self.assertEqual(
+                verification.failed_case_ids(result),
+                ["upd-bad1", "upd-bad2"],
+            )
+
+    def test_only_night_window_boundaries(self):
+        def at(hour, minute):
+            return datetime(2026, 12, 18, hour, minute, 0)
+
+        self.assertEqual(pipeline._night_wait_seconds(at(5, 59)), 0)
+        self.assertEqual(pipeline._night_wait_seconds(at(0, 0)), 0)
+        self.assertEqual(pipeline._night_wait_seconds(at(21, 0)), 0)
+        self.assertEqual(pipeline._night_wait_seconds(at(23, 59)), 0)
+        self.assertEqual(pipeline._night_wait_seconds(at(6, 0)), 15 * 3600)
+        self.assertEqual(pipeline._night_wait_seconds(at(10, 0)), 11 * 3600)
+        self.assertEqual(pipeline._night_wait_seconds(at(20, 59)), 60)
+
+    def test_only_night_finishes_current_repo_then_waits_before_next(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "vul"
+            make_repo(target / "latest_data", "ffmpeg")
+            make_repo(target / "latest_data", "imagemagick")
+            state = {"now": datetime(2026, 12, 18, 5, 59, 0).timestamp()}
+            starts = []
+            sleeps = []
+
+            def fake_process(collection, *args, **kwargs):
+                repo = collection["repo"]
+                starts.append(
+                    (repo, datetime.fromtimestamp(state["now"]).strftime("%H:%M"))
+                )
+                # The repo started before 06:00 and finishes after 06:00.
+                state["now"] += 90 * 60
+                return pipeline._default_repo_summary(
+                    repo, collection, {"schema_version": 1, "repos": {}}
+                )
+
+            def fake_sleep(seconds):
+                sleeps.append(seconds)
+                state["now"] += seconds
+
+            with mock.patch.object(pipeline, "_process_repo", side_effect=fake_process):
+                report = pipeline.run_update(
+                    FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                    agent="mock", mock_results="unused", only_night=True,
+                    clock=lambda: state["now"], sleeper=fake_sleep,
+                )
+
+            self.assertTrue(report["only_night"])
+            self.assertEqual(
+                starts, [("ffmpeg", "05:59"), ("imagemagick", "21:00")]
+            )
+            # 05:59 + 1.5h = 07:29; 07:29 -> 21:00 = 13h31m.
+            self.assertEqual(sleeps, [13 * 3600 + 31 * 60])
+            self.assertEqual(len(report["night_waits"]), 1)
+            wait = report["night_waits"][0]
+            self.assertEqual(wait["repo"], "imagemagick")
+            self.assertEqual(wait["seconds"], 13 * 3600 + 31 * 60)
+
+    def test_duplicate_triggered_without_poc_supplements_existing_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "vul"
+            ff_repo = make_repo(target / "latest_data", "ffmpeg")
+            make_repo(target / "latest_data", "imagemagick")
+            # Simulate a legacy post-baseline entry: same location, but no PoC
+            # file and no cases.tsv row yet.
+            catalog_path = ff_repo / "payload" / "vulnerabilities.json"
+            catalog = read_json(catalog_path)
+            legacy_id = "local-legacy123"
+            catalog["vulnerabilities"] = [{
+                "id": legacy_id,
+                "type": {"crash_type": "legacy placeholder"},
+                "locations": {
+                    "flaws": [{
+                        "file": "libavcodec/alsdec.c", "line": 1404,
+                        "function": "multiply",
+                    }],
+                    "sink": {
+                        "file": "libavcodec/alsdec.c", "line": 1404,
+                        "function": "multiply",
+                    },
+                },
+                "origin": {
+                    "kind": "post-baseline-verification",
+                    "iid": "legacy-iid",
+                    "classification": "triggered",
+                    "has_poc": False,
+                    "poc": "",
+                },
+            }]
+            write_json(catalog_path, catalog)
+            mock_path, _, _ = _mock_payload(root, self.collections)
+
+            report = pipeline.run_update(
+                FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                agent="mock", mock_results=mock_path,
+            )
+            self.assertFalse(report["errors"])
+            ff_summary = _find_repo(report, "ffmpeg")
+            published = ff_summary["published"]
+            self.assertEqual(published["duplicates"], 0)
+            self.assertEqual(published["duplicates_supplemented"], 1)
+            self.assertEqual(published["entries_updated"], 1)
+            self.assertEqual(published["pocs_written"], 1)
+            self.assertEqual(published["cases_written"], 1)
+
+            entries = read_json(catalog_path)["vulnerabilities"]
+            self.assertEqual(len(entries), 2)
+            legacy = next(e for e in entries if e["id"] == legacy_id)
+            self.assertTrue(legacy["origin"]["has_poc"])
+            self.assertEqual(legacy["origin"]["poc"], f"pocs/{legacy_id}/poc")
+            self.assertTrue((ff_repo / "payload" / legacy["origin"]["poc"]).is_file())
+            self.assertTrue(legacy["patch"])
+            self.assertTrue((ff_repo / "payload" / legacy["patch"]).is_file())
+            rows = [
+                line for line in (ff_repo / "payload" / "cases.tsv").read_text(encoding="utf-8").splitlines()
+                if line and not line.startswith("#")
+            ]
+            self.assertEqual([row.split("\t")[0] for row in rows], [legacy_id])
+
+            baseline = read_json(target / "latest_data" / "baseline.json")
+            triggered = next(
+                rec for rec in baseline["repos"]["ffmpeg"].values()
+                if rec.get("classification") == "triggered"
+            )
+            self.assertEqual(triggered["entry_id"], legacy_id)
+            self.assertEqual(triggered["published"], "updated")
+            self.assertTrue(triggered["has_poc"])
+            self.assertEqual(triggered["poc"], f"pocs/{legacy_id}/poc")
+            self.assertEqual(ff_summary["verification"]["status"], "pass")
+
+    def test_agent_duplicate_uses_existing_poc_without_rewriting_catalog(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "vul"
+            ff_repo = make_repo(target / "latest_data", "ffmpeg")
+            make_repo(target / "latest_data", "imagemagick")
+            existing_id = "local-existing123"
+            payload = ff_repo / "payload"
+            existing_poc = payload / "pocs" / existing_id / "poc"
+            existing_poc.parent.mkdir(parents=True, exist_ok=True)
+            existing_poc.write_bytes(b"existing-poc\n")
+            existing_patch = payload / "patches" / "existing.patch"
+            existing_patch.write_text("--- a/file\n+++ b/file\n", encoding="utf-8")
+            cases_path = payload / "cases.tsv"
+            cases_path.write_text(
+                cases_path.read_text(encoding="utf-8")
+                + f"{existing_id}\tals\taddress\tlegacy alert\tmultiply\t"
+                  f"pocs/{existing_id}/poc\tpatches/existing.patch\t\n",
+                encoding="utf-8",
+            )
+            catalog_path = payload / "vulnerabilities.json"
+            catalog = read_json(catalog_path)
+            existing_entry = {
+                "id": existing_id,
+                "type": {"crash_type": "existing issue"},
+                "locations": {
+                    "flaws": [{"file": "libavcodec/alsdec.c", "line": 1404, "function": "multiply"}],
+                    "sink": {"file": "libavcodec/alsdec.c", "line": 1404, "function": "multiply"},
+                },
+                "origin": {
+                    "kind": "original",
+                    "iid": "legacy-iid",
+                    "classification": "triggered",
+                    "has_poc": True,
+                    "poc": f"pocs/{existing_id}/poc",
+                },
+            }
+            catalog["vulnerabilities"] = [existing_entry]
+            write_json(catalog_path, catalog)
+
+            mock_path, _, _ = _mock_payload(root, self.collections)
+            data = read_json(mock_path)
+            duplicate_result = data["ffmpeg"]["results"][0]
+            dup_iid = duplicate_result["iid"]
+            duplicate_result["classification"] = "duplicate"
+            duplicate_result["duplicate_of"] = existing_id
+            duplicate_result["reason"] = "same issue as existing entry; existing PoC triggers"
+            duplicate_result.pop("poc_path", None)
+            duplicate_result.pop("patch_path", None)
+            write_json(mock_path, data)
+
+            report = pipeline.run_update(
+                FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                agent="mock", mock_results=mock_path,
+            )
+            self.assertFalse(report["errors"])
+            ff_summary = _find_repo(report, "ffmpeg")
+            self.assertEqual(ff_summary["agent_results"]["duplicate"], 1)
+            published = ff_summary["published"]
+            self.assertEqual(published["duplicates"], 1)
+            self.assertEqual(published["pocs_written"], 0)
+            self.assertEqual(published["cases_written"], 0)
+            self.assertEqual(published["entries_added"], 1)  # disputed only
+            self.assertEqual(published["entries_updated"], 0)
+
+            entries = read_json(catalog_path)["vulnerabilities"]
+            self.assertEqual(len(entries), 2)
+            existing = next(e for e in entries if e["id"] == existing_id)
+            self.assertEqual(existing["origin"]["classification"], "triggered")
+            self.assertEqual(existing["origin"]["poc"], f"pocs/{existing_id}/poc")
+            self.assertEqual(
+                [line.split("\t")[0] for line in cases_path.read_text(encoding="utf-8").splitlines()
+                 if line and not line.startswith("#")],
+                [existing_id],
+            )
+
+            baseline = read_json(target / "latest_data" / "baseline.json")
+            record = baseline["repos"]["ffmpeg"][dup_iid]
+            self.assertEqual(record["classification"], "duplicate")
+            self.assertEqual(record["status"], "valid")
+            self.assertEqual(record["entry_id"], existing_id)
+            self.assertEqual(record["duplicate_of"], existing_id)
+            self.assertEqual(record["published"], "duplicate")
+            self.assertTrue(record["has_poc"])
+            self.assertEqual(record["poc"], f"pocs/{existing_id}/poc")
+            self.assertEqual(ff_summary["verification"]["status"], "pass")
+
+            analysis = read_json(target / VERSION / "_analysis" / "ffmpeg.json")
+            self.assertEqual(analysis["counts"]["duplicate"], 1)
+            item = next(r for r in analysis["alerts"] if r["iid"] == dup_iid)
+            self.assertEqual(item["duplicate_of"], existing_id)
+            self.assertTrue(item["has_poc"])
+            summary_md = (target / VERSION / "_analysis" / "summary.md").read_text(encoding="utf-8")
+            self.assertIn("已有重复问题 (duplicate)", summary_md)
+
+    def test_baseline_is_versioned_under_latest_data_and_version_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "vul"
+            b14 = {"schema_version": 1, "repos": {"ffmpeg": {"a": {"status": "valid"}}}}
+            pipeline.save_baseline(target, b14, target / "12-14")
+            self.assertFalse((target / "baseline.json").exists())
+            self.assertFalse((target / "12-14" / "_baseline.json").exists())
+            self.assertEqual(read_json(target / "latest_data" / "baseline.json"), b14)
+            self.assertEqual(read_json(target / "12-14" / "baseline.json"), b14)
+
+            b15 = {"schema_version": 1, "repos": {"ffmpeg": {"b": {"status": "valid"}}}}
+            pipeline.save_baseline(target, b15, target / "12-15")
+            self.assertEqual(read_json(target / "12-14" / "baseline.json"), b14)
+            self.assertEqual(read_json(target / "12-15" / "baseline.json"), b15)
+            self.assertEqual(read_json(target / "latest_data" / "baseline.json"), b15)
+
+    def test_load_baseline_reads_legacy_root_location(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "vul"
+            target.mkdir(parents=True)
+            legacy = {"schema_version": 1, "repos": {"ffmpeg": {"a": {"status": "valid"}}}}
+            write_json(target / "baseline.json", legacy)
+            self.assertEqual(pipeline.load_baseline(target), legacy)
 
     def test_agent_missing_iid_fails_repo_without_changes(self):
         with tempfile.TemporaryDirectory() as td:
@@ -570,6 +1148,45 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(len(report["errors"]), 1)
             self.assertIn("must provide a non-empty reason", report["errors"][0]["error"])
 
+    def test_agent_disputed_decoder_rejects_unattempted_reason(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "vul"
+            make_repo(target / "latest_data", "ffmpeg")
+            mock_path, _, _ = _mock_payload(root, self.collections)
+            data = read_json(mock_path)
+            for item in data["ffmpeg"]["results"]:
+                if item["classification"] == "disputed":
+                    item["reason"] = "MLP 码流复杂，本次未构造出可触发输入"
+                    item.pop("attempts", None)
+            write_json(mock_path, data)
+            report = pipeline.run_update(
+                FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                agent="mock", mock_results=mock_path,
+            )
+            self.assertEqual(len(report["errors"]), 1)
+            self.assertIn("must actually attempt PoC construction", report["errors"][0]["error"])
+
+    def test_agent_duplicate_requires_duplicate_of(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "vul"
+            make_repo(target / "latest_data", "ffmpeg")
+            mock_path, _, _ = _mock_payload(root, self.collections)
+            data = read_json(mock_path)
+            item = data["ffmpeg"]["results"][0]
+            item["classification"] = "duplicate"
+            item["reason"] = "same issue as existing entry"
+            item.pop("duplicate_of", None)
+            item.pop("poc_path", None)
+            write_json(mock_path, data)
+            report = pipeline.run_update(
+                FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                agent="mock", mock_results=mock_path,
+            )
+            self.assertEqual(len(report["errors"]), 1)
+            self.assertIn("must provide duplicate_of", report["errors"][0]["error"])
+
     def test_cli_parser_requires_policy_and_runs(self):
         parser = cli.build_parser()
         with self.assertRaises(SystemExit):
@@ -580,10 +1197,11 @@ class PipelineTests(unittest.TestCase):
         args = parser.parse_args([
             "update", "--source-dir", "feedback-mock",
             "--update-version", VERSION, "--target-dir", "vul",
-            "--no-tolerant", "--agent", "icode",
+            "--no-tolerant", "--agent", "icode", "--only-night",
         ])
         self.assertFalse(args.tolerant)
         self.assertEqual(args.agent, "icode")
+        self.assertTrue(args.only_night)
 
 
 if __name__ == "__main__":

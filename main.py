@@ -49,12 +49,16 @@ def build_parser():
         "--mock-results",
         help="JSON result mapping used by --agent mock (for deterministic validation)",
     )
+    update.add_argument(
+        "--max-agent-attempts", type=int, default=3,
+        help="Maximum repo-agent attempts after failed image build/verify (default: 3)",
+    )
     update.add_argument("--agent-profile", default="Code", help="iCode agent profile (default: Code)")
     update.add_argument("--agent-model", help="Optional iCode model override")
-    update.add_argument("--agent-timeout", type=int, default=3600, help="Agent timeout in seconds")
+    update.add_argument("--agent-timeout", type=int, default=86400, help="Agent timeout in seconds")
     update.add_argument(
-        "--verify-timeout", type=int, default=7200,
-        help="Timeout in seconds for each verification script",
+        "--verify-timeout", type=int, default=86400,
+        help="Timeout in seconds for each verification script (default: 86400 / 24h)",
     )
     update.add_argument(
         "--image-build-timeout", type=int, default=7200,
@@ -64,6 +68,10 @@ def build_parser():
         "--docker-build-arg", action="append", default=[],
         help="Extra docker build arg as KEY=VALUE (repeatable), e.g. "
              "LLVM_PROJECT_URL=http://host.docker.internal:8000/llvm-project-14.0.6.src.tar.xz",
+    )
+    update.add_argument(
+        "--only-night", action="store_true",
+        help="Only start a new repo during 21:00-06:00 local time; finish the running repo, then wait for the next 21:00",
     )
     update.add_argument("--output", help="Optional path to also write the update report JSON")
     return parser
@@ -84,12 +92,14 @@ def main(argv=None):
             tolerant=args.tolerant,
             agent=args.agent,
             mock_results=args.mock_results,
+            max_agent_attempts=args.max_agent_attempts,
             agent_profile=args.agent_profile,
             agent_model=args.agent_model,
             agent_timeout=args.agent_timeout,
             verify_timeout=args.verify_timeout,
             image_build_timeout=args.image_build_timeout,
             docker_build_args=args.docker_build_arg,
+            only_night=args.only_night,
         )
     except BenchError as exc:
         print(f"error: {exc}", file=sys.stderr)

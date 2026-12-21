@@ -71,6 +71,101 @@ def _write_log(log_path, command, returncode, duration, stdout, stderr):
     )
 
 
+DOWNLOAD_FAILURE_MARKERS = (
+    "curl: (6)",
+    "curl: (7)",
+    "curl: (18)",
+    "curl: (28)",
+    "curl: (35)",
+    "curl: (52)",
+    "curl: (56)",
+    "curl: (92)",
+    "ssl_read",
+    "unexpected eof while reading",
+    "ssl routines",
+    "connection timed out",
+    "connection reset",
+    "connection refused",
+    "could not resolve host",
+    "temporary failure resolving",
+    "failed to connect",
+    "network is unreachable",
+    "tls handshake timeout",
+    "unable to fetch",
+    "failed to fetch",
+    "download failed",
+)
+
+
+def looks_like_download_failure(text):
+    """Return True when docker build failed due to dependency network/download errors."""
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in DOWNLOAD_FAILURE_MARKERS)
+
+
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+CLEAN_CASE = re.compile(r"\bCLEAN\s+([A-Za-z0-9._-]+)\b")
+FAIL_CASE = re.compile(r"\bFAIL\s+([A-Za-z0-9._-]+)\b")
+
+
+def _read_text(path):
+    if not path:
+        return ""
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return ""
+
+
+def _report_rows(item):
+    report = item.get("report") if isinstance(item, dict) else None
+    if not isinstance(report, dict) or not report.get("path"):
+        return []
+    text = _read_text(report["path"])
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except Exception:
+        return []
+    rows = data.get("results") if isinstance(data, dict) else None
+    return rows if isinstance(rows, list) else []
+
+
+def failed_case_ids(result):
+    """Extract per-case failing local ids from verification logs/reports.
+
+    verify-all: a ``CLEAN`` case means the PoC no longer triggers.
+    verify-one-by-one: a ``FAIL`` case means the patch attribution failed.
+    """
+    if not isinstance(result, dict):
+        return []
+    failed = set()
+    verify_all = result.get("verify_all") or {}
+    one_by_one = result.get("verify_one_by_one") or {}
+    image_build = result.get("image_build") or {}
+
+    # JSON reports (verify.sh stores pass=true for CLEAN/no-crash cases;
+    # verify-one-by-one.sh stores pass=false for failed patch attribution).
+    for row in _report_rows(verify_all):
+        if isinstance(row, dict) and row.get("poc") and row.get("pass") is True:
+            failed.add(str(row["poc"]))
+    for row in _report_rows(one_by_one):
+        if isinstance(row, dict) and row.get("poc") and row.get("pass") is False:
+            failed.add(str(row["poc"]))
+
+    # Container/build logs, which may exist even when the JSON report was not
+    # written (e.g. verify.sh is executed inside a Dockerfile RUN step).
+    for path in (image_build.get("log"), verify_all.get("log")):
+        text = ANSI_ESCAPE.sub("", _read_text(path))
+        for match in CLEAN_CASE.finditer(text):
+            failed.add(match.group(1))
+    one_text = ANSI_ESCAPE.sub("", _read_text(one_by_one.get("log")))
+    for match in FAIL_CASE.finditer(one_text):
+        failed.add(match.group(1))
+    return sorted(failed)
+
+
 def _docker_build(repo_dir, repo, report_dir, tag, timeout, build_args=None):
     dockerfile = repo_dir / "image" / "Dockerfile"
     require(
@@ -123,6 +218,11 @@ def _docker_build(repo_dir, repo, report_dir, tag, timeout, build_args=None):
         "duration_sec": duration,
     }
     if completed.returncode != 0:
+        combined_output = (completed.stderr or "") + "\n" + (completed.stdout or "")
+        if looks_like_download_failure(combined_output):
+            result["failure_kind"] = "download"
+        else:
+            result["failure_kind"] = "build"
         result["error"] = (
             (completed.stderr or completed.stdout or "docker build failed").strip()[-3000:]
         )
@@ -241,7 +341,7 @@ def _run_args(repo_dir):
     return args
 
 
-def run_repo_verification(repo_dir, repo, report_dir, timeout=7200,
+def run_repo_verification(repo_dir, repo, report_dir, timeout=86400,
                           build_timeout=7200, update_version="current",
                           build_args=None):
     """Build image/Dockerfile and run verify-all + verify-one-by-one in it."""
@@ -270,7 +370,7 @@ def run_repo_verification(repo_dir, repo, report_dir, timeout=7200,
             "image": tag,
             "error": "image build failed",
         }
-        return {
+        failure = {
             "status": "fail",
             "runner": "docker",
             "docker_version": daemon_version,
@@ -279,6 +379,13 @@ def run_repo_verification(repo_dir, repo, report_dir, timeout=7200,
             "verify_one_by_one": dict(skipped),
             "passed": False,
         }
+        failure["failure_kind"] = image_result.get("failure_kind") or "build"
+        if failure["failure_kind"] == "download":
+            failure["error"] = (
+                "image build failed while downloading dependencies: "
+                + str(image_result.get("error") or "")[-1000:]
+            )
+        return failure
 
     run_args = _run_args(repo_dir)
     verify_all = _container_run(
