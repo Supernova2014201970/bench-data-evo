@@ -33,7 +33,15 @@ RESULT_SCHEMA = {
             "iid": "<alert iid>",
             "classification": "triggered | duplicate | false_positive | disputed",
             "reason": "short explanation",
-            "attempts": [],
+            "attempts": [
+                {
+                    "poc_path": "candidate PoC path (must exist; distinct per iteration)",
+                    "command": "verification command actually run",
+                    "result": "CLEAN | CRASH | ERROR",
+                    "log_path": "verification log file (must exist)",
+                    "self_challenge": "why this candidate did not reach/trigger the target; which check blocked it and what the next iteration changes",
+                }
+            ],
             "duplicate_of": "existing vulnerability entry id (required for duplicate)",
             "poc_path": "outermost PoC path (required for triggered; relative to task dir or absolute)",
             "patch_path": "optional fix patch path",
@@ -64,12 +72,41 @@ def build_prompt(task):
     if attempt > 1 or task.get("failure"):
         failure = task.get("failure") or {}
         logs = task.get("logs") or {}
-        retry_section = f"""
+        failure_kind = str(failure.get("kind") or "")
+        session_id = str(task.get("resume_session_id") or "").strip()
+        session_note = (
+            f"\n本次重试继续使用上一次的 iCode 会话（session_id: `{session_id}`），"
+            "请沿用上一轮上下文，并针对下面的失败原因修正。\n"
+            if session_id else ""
+        )
+        if failure_kind == "validation":
+            retry_section = f"""
+
+## 本次是结果校验失败后的重试
+
+这是第 {attempt}/{max_attempts} 次尝试。上一次 Agent 已返回 `result.json`，但结果没有通过 pipeline 的结果校验，尚未进入仓库写入、`docker build` 或容器验证。
+{session_note}
+上一次校验失败摘要：
+```json
+{json.dumps(failure, ensure_ascii=False, indent=2)}
+```
+
+上一次结果文件：`{task.get('previous_result_path', '')}`
+
+pipeline 已把仓库回滚到上一次尝试前的状态；如果你需要保留对 `image/` 或构建脚本的修改，请在本次重试中重新应用。
+请直接修正上一次的 `result.json` 并重新写出完整结果：
+1. 保证 `task.json` 中 alerts 指定的全部 iid 恰好覆盖一次，classification 合法；
+2. `disputed` 如果路径可达，补足至少 3 个不同候选的 `attempts`（`poc_path`、`command`、`result`、实际存在的 `log_path`、具体 `self_challenge`）；如果路径不可达，在 `reason` 中写出具体的动态/静态证据（例如 harness 缺少 extradata/channels/block_align、解码器未编译、或更早的无条件 UB），不要使用“未尝试/未构造”等被禁止的措辞；
+3. 如果是其他字段缺失或格式错误，按校验错误逐项修正。
+不要把同样的无效结果原样重复提交。
+"""
+        else:
+            retry_section = f"""
 
 ## 本次是重试
 
 这是第 {attempt}/{max_attempts} 次尝试。pipeline 在上一次尝试中已经把结果写入仓库、执行固定规则修复，并运行了 `docker build` 和容器内验证，但失败了。
-
+{session_note}
 上一次失败摘要：
 ```json
 {json.dumps(failure, ensure_ascii=False, indent=2)}
@@ -100,21 +137,24 @@ def build_prompt(task):
    - 如果已有条目缺 PoC/case，不能判 `duplicate`，应按新问题构造最外层 PoC 并判 `triggered`，由 pipeline 补写已有条目。
 3. 对非重复问题，按我们之前的标准构造**最外层 PoC**：必须是外部文件或公共 API 输入，不能是概率表、内部结构体、直接调用内部函数的半中间 PoC。
 4. **PoC 必须在目标仓库的 Docker 镜像里成功触发**：
-   - 目标仓库镜像由 `image/Dockerfile` 构建，镜像内运行 `scripts/verify.sh` 和 `scripts/verify-one-by-one.sh`；
+   - 目标仓库镜像由 `image/Dockerfile` 构建，镜像内运行 `scripts/verify.sh`（全部 case 的 verify-all）和 `scripts/verify-one-by-one.sh`（只验证带 patch 的既有条目）；
+   - 新增的 `triggered` 条目不需要提供 patch，只要能够通过 verify-all 即可；不要为了通过验证强行构造 patch；
    - 你可以（也应当）在仓库目录中运行 `docker build` 和容器内验证来确认 PoC；
    - 如果镜像构建或验证环境失败，你可以直接修复 `image/Dockerfile`、`scripts/lib.sh`、`scripts/build.sh` 等构建辅助脚本，修复后重新构建测试；
-   - pipeline 在你返回结果后仍会执行权威的写入、`docker build`、`verify-all` 和 `verify-one-by-one`，只有镜像内验证通过才会入库。
+   - pipeline 在你返回结果后仍会执行权威的写入、`docker build`、`verify-all`，并对带 patch 的条目执行 `verify-one-by-one`，只有验证通过才会入库。
 5. 对每条告警给出且只给出一个分类：
-   - `triggered`：最外层 PoC 在目标镜像内可触发目标问题；必须给出 `poc_path`（可放在任务目录下或绝对路径），并尽量给出 `reason` 说明触发方式；
+   - `triggered`：最外层 PoC 在目标镜像内可触发目标问题；必须给出 `poc_path`（可放在任务目录下或绝对路径），并尽量给出 `reason` 说明触发方式；`patch_path` 可选，新增条目不要求提供；
    - `duplicate`：与已有漏洞条目是同一个问题，且已有 PoC/case 可触发；必须给出非空 `duplicate_of`（已有条目 id）和非空 `reason`，不需要新的 `poc_path`/patch；
    - `false_positive`：确认是误报；必须给出非空 `reason`，说明是代码保护、外部不可达还是其他误报依据，不需要 PoC；
-   - `disputed`：只有在穷尽可行的构造与验证手段后仍无法确认时才允许使用，且必须满足以下至少一条：
-     * 已通过源码和目标 harness 证明该告警在目标镜像中不可达（`reason` 必须写出具体证据，例如 libavformat/libavfilter/libavdevice/CLI 未编译或未被 target_dec_fuzzer 调用，或必需的 extradata/channels/padding 等 harness 不提供）；
-     * 已实际构造候选最外层 PoC 并在目标镜像内运行验证，结果仍是 CLEAN/无 sanitizer 报告；必须在 `attempts` 中列出每个候选的 `poc_path`、验证命令/方式和结果，并给出 `reason`。
-     不得以“格式复杂”“码流复杂”“时间不够”“本次未构造/尚未构造/未尝试”“触发路径不明确”为理由直接判 `disputed`；对 libavcodec 解码器告警必须实际尝试构造并验证候选 PoC，只有真正尝试过后仍无法触发，或已证明 harness/路径不可达，才能放弃。
+   - `disputed`：只有在穷尽可行的构造与验证手段后仍无法确认时才允许使用，且必须遵守“构造 -> 目标镜像验证 -> 自问为什么没触发 -> 修改具体字段/分支再构造”的循环，不能只造一个候选就放弃。必须满足以下至少一条：
+     * 已通过源码和目标 harness 证明该告警在目标镜像中不可达（`reason` 必须写出具体证据，例如 libavformat/libavfilter/libavdevice/CLI 未编译或未被 target_dec_fuzzer 调用，或必需的 extradata/channels/block_align 等 harness 不提供、目标解码器未编译、或更早的无条件 UB 会先终止）；入口不可达时无需硬凑多个无效候选。
+     * 告警路径可达，已实际构造并验证至少 **3 个互不相同的候选最外层 PoC**（`attempts` 中 `poc_path` 必须互不相同，每轮必须改变具体的头部字段、参数、分支或码流构造方法，不能复制同一个输入），并在目标镜像内运行验证，结果仍是 CLEAN/无 sanitizer 报告。必须在 `attempts` 中列出每个候选的 `poc_path`、`command`、`result`（CLEAN/CRASH/ERROR）、`log_path` 和 `self_challenge`。
+       `self_challenge` 必须是每次运行后的具体自问自答：候选是否到达目标函数/分支；没触发是被哪个初始化检查、头字段、长度校验或分支条件挡住；下一轮具体改什么。不得只写“未触发”“已尝试”“仍不可达”这类空话。
+       `attempts` 中每个候选项的 `poc_path` 和 `log_path` 必须是实际存在的文件，`command` 和 `self_challenge` 不能为空，且至少有一项 `result` 为 `CLEAN`；可达路径少于 3 个不同候选、或任一字段缺失，结果都会被校验拒绝。
+     不得以“格式复杂”“码流复杂”“时间不够”“本次未构造/尚未构造/未尝试”“触发路径不明确”为理由直接判 `disputed`；对 libavcodec 解码器告警必须实际尝试构造并验证候选 PoC，只有真正尝试过后仍无法触发，或已证明 harness/路径不可达，才能放弃。如果源码已有明确边界检查/padding 保护证明无法触发，应判 `false_positive` 并写清证据，不要伪装成 `disputed`。
    `reason` 不得为空或只写“无法验证”这类模糊表述；`duplicate`、`disputed` 和 `false_positive` 缺少明确原因的结果会被判为无效。
 6. 对 `triggered` 尽可能补充 `case` 和 `entry` 字段，供刷新漏洞集使用：decoder、sanitizer、alert、expect_frame、patch/fix_commit（如有）、crash_type、description、CWE、locations、code_snippet。
-   对经过实际构造与镜像验证仍无法触发的 `disputed`，必须补充 `attempts` 数组记录每个候选 PoC 的路径、命令和结果；也可在额外字段（如 `analysis`、`no_poc_reason`）中保留更详细的分析过程、根因、尝试过的输入或阻塞点，程序会原样保留。
+   对经过实际构造与镜像验证仍无法触发的 `disputed`，必须补充 `attempts` 数组记录每个候选 PoC 的路径、命令、结果、日志路径和每轮自问自答，字段为 `poc_path`、`command`、`result`、`log_path`、`self_challenge`；也可在额外字段（如 `analysis`、`no_poc_reason`）中保留更详细的分析过程、根因、尝试过的输入或阻塞点，程序会原样保留。
 7. 结果必须覆盖 `alerts` 里的每一个 `iid`，不能遗漏、不能重复、不能返回未知 iid。
 8. 把最终结果写成 UTF-8 JSON 文件 `result.json`（路径也见 `task.json` 的 `output_path`），结构如下：
 
@@ -265,15 +305,62 @@ def _kill_process_tree(pid):
                 pass
 
 
+def _extract_icode_session_id(stdout_text):
+    """Extract session_id from iCode's --json output."""
+    text = str(stdout_text or "").strip()
+    if not text:
+        return ""
+    candidates = [text] + list(reversed(text.splitlines()))
+    for candidate in candidates:
+        candidate = candidate.strip()
+        if not candidate.startswith("{"):
+            continue
+        try:
+            data = json.loads(candidate)
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            session_id = data.get("session_id") or data.get("sessionId") or data.get("session")
+            if isinstance(session_id, str) and session_id.strip():
+                return session_id.strip()
+    match = re.search(r'"session_id"\s*:\s*"([^"]+)"', text)
+    return match.group(1).strip() if match else ""
+
+
+def read_agent_session(task):
+    """Return the iCode session id persisted for a task, if any."""
+    task_dir = Path(task.get("task_dir") or ".")
+    path = task_dir / "icode.session.json"
+    if not path.is_file():
+        return ""
+    try:
+        data = read_json(path)
+    except Exception:
+        return ""
+    return str(data.get("session_id") or "").strip()
+
+
 def _run_icode(task, options):
     task_dir = Path(task["task_dir"])
+    task_dir.mkdir(parents=True, exist_ok=True)
     prompt_path = task_dir / "prompt.md"
     prompt_path.write_text(build_prompt(task), encoding="utf-8", newline="\n")
+    session_file = task_dir / "icode.session.json"
+    try:
+        session_file.unlink()
+    except FileNotFoundError:
+        pass
 
     executable = options.get("icode_bin") or os.environ.get("BENCH_ICODE_BIN") or shutil.which("icode")
     require(executable, "icode executable not found; install icode or pass BENCH_ICODE_BIN")
     profile = options.get("agent_profile") or "Code"
-    command = [executable, "run", "-a", profile, "-t", "prompt.md", "-C", str(task_dir), "--json", "-q"]
+    resume_session_id = str(
+        task.get("resume_session_id") or task.get("session_id") or ""
+    ).strip()
+    command = [executable, "run", "-a", profile]
+    if resume_session_id:
+        command.extend(["-s", resume_session_id])
+    command.extend(["-t", "prompt.md", "-C", str(task_dir), "--json", "-q"])
     model = options.get("agent_model")
     if model:
         command.extend(["-m", model])
@@ -302,8 +389,16 @@ def _run_icode(task, options):
                 proc.kill()
     stdout_text = stdout_log.read_text(encoding="utf-8", errors="replace")
     stderr_text = stderr_log.read_text(encoding="utf-8", errors="replace")
+    session_id = _extract_icode_session_id(stdout_text)
+    if session_id:
+        write_json(session_file, {
+            "session_id": session_id,
+            "resumed_from": resume_session_id,
+        })
     log.write_text(
         f"command: {command}\nreturncode: {returncode}\ntimed_out: {timed_out}\n"
+        f"resume_session_id: {resume_session_id or '<new>'}\n"
+        f"session_id: {session_id or '<missing>'}\n"
         f"--- stdout ---\n{stdout_text}\n--- stderr ---\n{stderr_text}\n",
         encoding="utf-8",
         newline="\n",
@@ -340,11 +435,87 @@ _UNATTEMPTED_DISPUTED_RE = re.compile(
     r"(未构造|尚未构造|没有构造|未尝试|没尝试|来不及|时间不够|"
     r"触发路径(?:不明确|未确认))"
 )
+_NEGATED_UNATTEMPTED_RE = re.compile(
+    r"(?:不是|并非|非|不算|不能算作?)\s*"
+    r"(?:未构造|尚未构造|没有构造|未尝试|没尝试)"
+)
+
+
+def _has_unattempted_disputed_wording(reason):
+    """Match forbidden 'did not attempt' wording while ignoring explicit negations."""
+    cleaned = _NEGATED_UNATTEMPTED_RE.sub("", str(reason or ""))
+    return bool(_UNATTEMPTED_DISPUTED_RE.search(cleaned))
 _STATIC_UNREACHABLE_RE = re.compile(
     r"(不可达|无法到达|不调用|未编译|禁用|disable|extradata|channels|"
     r"padding|harness|unreachable|not\s+reachable)",
     re.IGNORECASE,
 )
+_VAGUE_SELF_CHALLENGE_RE = re.compile(
+    r"^(未触发|已尝试|仍不可达|无法触发|未到达|CLEAN|失败)[。.!！\s]*$",
+    re.IGNORECASE,
+)
+MIN_DISPUTED_ITERATIONS = 3
+
+
+def _validate_disputed_attempts(iid, attempts, task_dir, repo_path, reason=""):
+    """Require inspectable PoC attempt evidence for a disputed decoder alert."""
+    require(
+        isinstance(attempts, list) and attempts,
+        f"Disputed decoder alert {iid} must provide a non-empty attempts array",
+    )
+    clean_seen = False
+    distinct_pocs = set()
+    for index, attempt in enumerate(attempts, 1):
+        require(
+            isinstance(attempt, dict),
+            f"Disputed decoder alert {iid} attempts[{index}] must be an object",
+        )
+        poc = _resolve_path(attempt.get("poc_path"), [task_dir, repo_path])
+        require(
+            poc is not None and poc.is_file(),
+            f"Disputed decoder alert {iid} attempts[{index}].poc_path not found: "
+            f"{attempt.get('poc_path') or '<empty>'}",
+        )
+        distinct_pocs.add(str(poc))
+        command = str(attempt.get("command") or "").strip()
+        require(
+            command,
+            f"Disputed decoder alert {iid} attempts[{index}].command must be non-empty",
+        )
+        outcome = str(attempt.get("result") or "").strip().upper()
+        require(
+            outcome in ("CLEAN", "CRASH", "ERROR"),
+            f"Disputed decoder alert {iid} attempts[{index}].result must be "
+            f"CLEAN, CRASH or ERROR (got {attempt.get('result')!r})",
+        )
+        log_path = _resolve_path(attempt.get("log_path"), [task_dir, repo_path])
+        require(
+            log_path is not None and log_path.is_file(),
+            f"Disputed decoder alert {iid} attempts[{index}].log_path not found: "
+            f"{attempt.get('log_path') or '<empty>'}",
+        )
+        self_challenge = str(attempt.get("self_challenge") or "").strip()
+        require(
+            self_challenge and not _VAGUE_SELF_CHALLENGE_RE.match(self_challenge),
+            f"Disputed decoder alert {iid} attempts[{index}].self_challenge must "
+            "explain why this candidate did not reach/trigger the target and what "
+            "the next iteration changes",
+        )
+        if outcome == "CLEAN":
+            clean_seen = True
+    require(
+        clean_seen,
+        f"Disputed decoder alert {iid} attempts must include at least one CLEAN result",
+    )
+    static_unreachable = bool(_STATIC_UNREACHABLE_RE.search(reason or ""))
+    required = 1 if static_unreachable else MIN_DISPUTED_ITERATIONS
+    require(
+        len(distinct_pocs) >= required,
+        f"Disputed decoder alert {iid} on a reachable decoder path requires at least "
+        f"{required} distinct candidate PoC attempts (got {len(distinct_pocs)}); "
+        "iterate on concrete headers/fields/branches or document a real harness/entry "
+        "blocker in reason",
+    )
 
 
 def validate_agent_results(raw, task, alerts):
@@ -391,20 +562,27 @@ def validate_agent_results(raw, task, alerts):
         ).startswith("libavcodec/"):
             reason = result["reason"]
             require(
-                not _UNATTEMPTED_DISPUTED_RE.search(reason),
+                not _has_unattempted_disputed_wording(reason),
                 f"Disputed decoder alert {iid} must actually attempt PoC construction "
                 "or prove the target harness path is unreachable; 'not constructed' "
                 f"is not an acceptable reason: {reason}",
             )
             attempts = result.get("attempts")
-            has_attempts = isinstance(attempts, list) and any(
-                isinstance(item, dict) and item for item in attempts
-            )
-            require(
-                has_attempts or bool(_STATIC_UNREACHABLE_RE.search(reason)),
-                f"Disputed decoder alert {iid} must provide non-empty attempts "
-                "or document why the target harness path is unreachable",
-            )
+            has_attempts = isinstance(attempts, list) and bool(attempts)
+            if attempts is not None and attempts and not isinstance(attempts, list):
+                raise BenchError(
+                    f"Disputed decoder alert {iid} attempts must be an array"
+                )
+            if has_attempts:
+                _validate_disputed_attempts(
+                    iid, attempts, task_dir, repo_path, reason
+                )
+            else:
+                require(
+                    bool(_STATIC_UNREACHABLE_RE.search(reason)),
+                    f"Disputed decoder alert {iid} must provide non-empty attempts "
+                    "or document why the target harness path is unreachable",
+                )
         if classification == "duplicate":
             result["duplicate_of"] = str(result.get("duplicate_of") or "").strip()
             require(

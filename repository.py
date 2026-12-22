@@ -591,6 +591,194 @@ def _repair_build(text):
     return text.replace(old, new, 1)
 
 
+def _repair_verify_one(text):
+    """Make verify-one.sh expose CLEAN/CRASH/ERROR instead of folding ERROR into CRASH."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    ff_old = (
+        'out=$(run_poc "$san" "$bin" "$PAYLOAD/$poc")\n'
+        'status=CRASH; [ "${out%%$\'\\t\'*}" = CLEAN ] && status=CLEAN'
+    )
+    ff_new = (
+        'out=$(run_poc "$san" "$bin" "$PAYLOAD/$poc")\n'
+        'status=${out%%$\'\\t\'*}\n'
+        'case "$status" in\n'
+        '  CLEAN|CRASH|ERROR) ;;\n'
+        '  *) status=ERROR ;;\n'
+        'esac'
+    )
+    if "status=${out%%" not in text and ff_old in text:
+        text = text.replace(ff_old, ff_new, 1)
+
+    im_old = (
+        'res=$(norm "$(run_poc "$san" "$bin" "$coder" "$PAYLOAD/$poc" | cut -f1)")\n'
+        '\n'
+        'pass=false; [ "$res" = clean ] && pass=true\n'
+        'verdict=CLEAN; [ "$pass" = true ] || verdict=CRASH'
+    )
+    im_new = (
+        'raw_status=$(run_poc "$san" "$bin" "$coder" "$PAYLOAD/$poc" | cut -f1)\n'
+        'case "$raw_status" in\n'
+        '  CRASH|crash) status=CRASH ;;\n'
+        '  CLEAN|clean) status=CLEAN ;;\n'
+        '  *) status=ERROR ;;\n'
+        'esac\n'
+        '\n'
+        'pass=false; [ "$status" = CLEAN ] && pass=true\n'
+        'verdict=$status'
+    )
+    if "raw_status=" not in text and im_old in text:
+        text = text.replace(im_old, im_new, 1)
+
+    result_old = re.compile(
+        r"printf 'RESULT\\t%s\\t%s\\t%s(?:\\t%s)?\\n' "
+        r'"\$ID" "\$pass" "\$alert"(?: "\$status")?'
+    )
+    result_new = (
+        "printf 'RESULT\\t%s\\t%s\\t%s\\t%s\\n' "
+        '"$ID" "$pass" "$alert" "$status"'
+    )
+    new_result_marker = (
+        "printf 'RESULT\\t%s\\t%s\\t%s\\t%s\\n' "
+        '"$ID" "$pass" "$alert" "$status"'
+    )
+    if new_result_marker not in text:
+        text = result_old.sub(lambda _match: result_new, text, count=1)
+
+    tail_old = '[ "$pass" = "$([ "$patched" -eq 1 ] && echo true || echo false)" ]'
+    if '"$status" = ERROR' not in text and "status=" in text and tail_old in text:
+        text = text.replace(
+            tail_old,
+            '[ "$status" = ERROR ] && exit 2\n' + tail_old,
+            1,
+        )
+    return text
+
+
+def _repair_verify_sh(text):
+    """Keep verify-all's ERROR verdicts separate from real sanitizer CRASHes."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if "clean=0; crash=0; error=0" not in text:
+        text = text.replace("clean=0; crash=0", "clean=0; crash=0; error=0", 1)
+
+    if "print $5 }' \"$scrap/out\"" not in text:
+        pattern = re.compile(
+            r'(?m)^(?P<i>[ \t]*)if \[ "\$(?:ok|pass)" = true \]; '
+            r'then verdict=CLEAN; clean=\$\(\(clean\+1\)\); '
+            r'else verdict=CRASH; crash=\$\(\(crash\+1\)\); fi$'
+        )
+        replacement_lines = [
+            r'''status=$(awk -F'\t' '$1 == "RESULT" { print $5 }' "$scrap/out")''',
+            'case "$status" in',
+            '  CLEAN|CRASH|ERROR) ;;',
+            '  *) status=ERROR ;;',
+            'esac',
+            'if [ "$status" = CLEAN ]; then verdict=CLEAN; clean=$((clean+1));',
+            'elif [ "$status" = CRASH ]; then verdict=CRASH; crash=$((crash+1));',
+            'else verdict=ERROR; error=$((error+1)); fi',
+        ]
+
+        def repl(match):
+            indent = match.group("i")
+            return "\n".join(indent + line for line in replacement_lines)
+
+        text = pattern.sub(repl, text, count=1)
+
+    old_json = r'''printf '{"pass": %s, "fail": %s, "results": [\n' "$clean" "$crash"'''
+    new_json = (
+        r'''printf '{"pass": %s, "fail": %s, "clean": %s, "crash": %s, "error": %s, "results": [\n' '''
+        r'''"$clean" "$crash" "$clean" "$crash" "$error"'''
+    )
+    if old_json in text:
+        text = text.replace(old_json, new_json, 1)
+
+    old_summary = r'''printf 'clean=%s crash=%s\n' "$clean" "$crash"'''
+    new_summary = r'''printf 'clean=%s crash=%s error=%s\n' "$clean" "$crash" "$error"'''
+    if old_summary in text:
+        text = text.replace(old_summary, new_summary, 1)
+    if (
+        '[ "$clean" -eq 0 ]' in text
+        and '[ "$clean" -eq 0 ] && [ "$error" -eq 0 ]' not in text
+    ):
+        text = text.replace(
+            '[ "$clean" -eq 0 ]',
+            '[ "$clean" -eq 0 ] && [ "$error" -eq 0 ]',
+            1,
+        )
+    return text
+
+
+def _repair_verify_one_by_one(text):
+    """Propagate ERROR status and skip patchless entries in verify-one-by-one.sh."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if "pass=0; fail=0; error=0" not in text:
+        text = text.replace("pass=0; fail=0", "pass=0; fail=0; error=0", 1)
+
+    # New triggered entries do not require a patch; verify-all checks their PoC.
+    # Only rows that carry a patch participate in verify-one-by-one.
+    if '[ -n "$patch" ] || continue' not in text:
+        anchor = '  [ -n "$id" ] || continue\n'
+        skip_line = '  [ -n "$patch" ] || continue\n'
+        if anchor in text:
+            text = text.replace(anchor, anchor + skip_line, 1)
+        else:
+            loop = re.compile(
+                r"(?m)^([ \t]*while IFS=\$'\\t' read -r [^\n]*\bpatch\b[^\n]*; do\n)"
+            )
+            text = loop.sub(lambda match: match.group(1) + skip_line, text, count=1)
+
+    old_block = (
+        "  ok=$(awk -F'\\t' '$1 == \"RESULT\" { print $3 }' \"$scrap/out\")\n"
+        "  [ -n \"$ok\" ] || ok=false\n"
+        "  if [ \"$ok\" = true ]; then verdict=PASS; pass=$((pass+1)); "
+        "else verdict=FAIL; fail=$((fail+1)); fi"
+    )
+    new_block = (
+        "  ok=$(awk -F'\\t' '$1 == \"RESULT\" { print $3 }' \"$scrap/out\")\n"
+        "  status=$(awk -F'\\t' '$1 == \"RESULT\" { print $5 }' \"$scrap/out\")\n"
+        "  [ -n \"$ok\" ] || ok=false\n"
+        "  case \"$status\" in\n"
+        "    CLEAN|CRASH|ERROR) ;;\n"
+        "    *) status=ERROR ;;\n"
+        "  esac\n"
+        "  if [ \"$ok\" = true ] && [ \"$status\" = CLEAN ]; then "
+        "verdict=PASS; pass=$((pass+1));\n"
+        "  elif [ \"$status\" = ERROR ]; then verdict=ERROR; error=$((error+1));\n"
+        "  else verdict=FAIL; fail=$((fail+1)); fi"
+    )
+    if "status=$(awk" not in text:
+        text = text.replace(old_block, new_block, 1)
+
+    old_json = r'''printf '{"pass": %s, "fail": %s, "results": [\n' "$pass" "$fail"'''
+    new_json = (
+        r'''printf '{"pass": %s, "fail": %s, "error": %s, "results": [\n' '''
+        r'''"$pass" "$fail" "$error"'''
+    )
+    if old_json in text:
+        text = text.replace(old_json, new_json, 1)
+
+    old_summary = r'''printf 'pass=%s fail=%s\n' "$pass" "$fail"'''
+    new_summary = r'''printf 'pass=%s fail=%s error=%s\n' "$pass" "$fail" "$error"'''
+    if old_summary in text:
+        text = text.replace(old_summary, new_summary, 1)
+    if (
+        '[ "$fail" -eq 0 ]' in text
+        and '[ "$fail" -eq 0 ] && [ "$error" -eq 0 ]' not in text
+    ):
+        text = text.replace(
+            '[ "$fail" -eq 0 ]',
+            '[ "$fail" -eq 0 ] && [ "$error" -eq 0 ]',
+            1,
+        )
+    return text
+
+
+_VERIFY_SCRIPT_REPAIRERS = {
+    "verify-one.sh": _repair_verify_one,
+    "verify.sh": _repair_verify_sh,
+    "verify-one-by-one.sh": _repair_verify_one_by_one,
+}
+
+
 def repair_image(repo_dir, txn):
     """Enable optional FFmpeg components when the repo looks like FFmpeg."""
     root = Path(repo_dir)
@@ -615,7 +803,15 @@ def repair_image(repo_dir, txn):
     scripts_dir = root / "scripts"
     if scripts_dir.is_dir():
         for script in sorted(scripts_dir.glob("*.sh")):
-            normalize_text(script, f"scripts/{script.name}")
+            label = f"scripts/{script.name}"
+            text = normalize_text(script, label)
+            repairer = _VERIFY_SCRIPT_REPAIRERS.get(script.name)
+            if repairer:
+                updated = repairer(text)
+                if updated != text:
+                    txn.write_text(script, updated)
+                    if label not in changes:
+                        changes.append(label)
 
     lib_text = ""
     if lib.is_file():

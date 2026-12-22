@@ -114,6 +114,7 @@ mkdir -p "$report"
 pass=0; fail=0
 while IFS=$'\\t' read -r id _dec _san _alert _frame poc patch _fc; do
   if [ -z "$id" ] || [ "${id:0:1}" = "#" ]; then continue; fi
+  if [ -z "$patch" ]; then continue; fi
   if [ -f "$PAYLOAD/$poc" ] && [ -f "$PAYLOAD/$patch" ]; then
     pass=$((pass+1))
   else
@@ -142,6 +143,15 @@ def _mock_payload(root, collections, kind="default"):
     poc_im.write_bytes(b"\x00\x01outermost-imagemagick")
     patch_im = root / "imagemagick.patch"
     patch_im.write_text("--- a/file\n+++ b/file\n", encoding="utf-8")
+    attempt_pocs = []
+    attempt_logs = []
+    for index in range(1, 4):
+        attempt_poc = root / f"mock_attempt_{index}.bin"
+        attempt_poc.write_bytes(b"\x00\x01attempt" + bytes([index]))
+        attempt_log = root / f"mock_attempt_{index}.log"
+        attempt_log.write_text("CLEAN mock undefined\n", encoding="utf-8")
+        attempt_pocs.append(attempt_poc)
+        attempt_logs.append(attempt_log)
 
     def by_location(repo, file_path, line):
         for alert in collections[repo]["alerts"]:
@@ -183,11 +193,26 @@ def _mock_payload(root, collections, kind="default"):
                     "reason": "missing real sample; kept under tolerant policy",
                     "attempts": [
                         {
-                            "poc_path": "pocs/mock.bin",
-                            "command": "verify-one.sh",
+                            "poc_path": str(attempt_pocs[0]),
+                            "command": "verify-one.sh upd-mock --tree /src/ffmpeg",
                             "result": "CLEAN",
-                            "note": "mock fixture",
-                        }
+                            "log_path": str(attempt_logs[0]),
+                            "self_challenge": "candidate stopped at header length check; next iteration fixes frame size",
+                        },
+                        {
+                            "poc_path": str(attempt_pocs[1]),
+                            "command": "verify-one.sh upd-mock --tree /src/ffmpeg",
+                            "result": "CLEAN",
+                            "log_path": str(attempt_logs[1]),
+                            "self_challenge": "frame size corrected but matrix count still rejected; bump it next",
+                        },
+                        {
+                            "poc_path": str(attempt_pocs[2]),
+                            "command": "verify-one.sh upd-mock --tree /src/ffmpeg",
+                            "result": "CLEAN",
+                            "log_path": str(attempt_logs[2]),
+                            "self_challenge": "matrix path reached but output channel stays zero; no further external field to change",
+                        },
                     ],
                 },
                 {
@@ -591,6 +616,126 @@ class PipelineTests(unittest.TestCase):
             self.assertNotIn(b"\r\n", lib.read_bytes())
             self.assertIn("scripts/lib.sh", result["changed"])
 
+    def test_repair_verification_scripts_distinguish_error(self):
+        import repository
+        with tempfile.TemporaryDirectory() as td:
+            repo_dir = make_repo(Path(td) / "latest_data", "ffmpeg")
+            (repo_dir / "scripts" / "verify-one.sh").write_text(
+                "#!/bin/bash\n"
+                "out=$(run_poc \"$san\" \"$bin\" \"$PAYLOAD/$poc\")\n"
+                "status=CRASH; [ \"${out%%$'\\t'*}\" = CLEAN ] && status=CLEAN\n"
+                "\n"
+                "pass=false; [ \"$status\" = CLEAN ] && pass=true\n"
+                "printf 'RESULT\\t%s\\t%s\\t%s\\n' \"$ID\" \"$pass\" \"$alert\"\n"
+                "[ \"$pass\" = \"$([ \"$patched\" -eq 1 ] && echo true || echo false)\" ]\n",
+                encoding="utf-8",
+            )
+            (repo_dir / "scripts" / "verify.sh").write_text(
+                "#!/bin/bash\n"
+                "clean=0; crash=0\n"
+                "  ok=$(awk -F'\\t' '$1 == \"RESULT\" { print $3 }' \"$scrap/out\")\n"
+                "  [ -n \"$ok\" ] || ok=false\n"
+                "  if [ \"$ok\" = true ]; then verdict=CLEAN; clean=$((clean+1)); "
+                "else verdict=CRASH; crash=$((crash+1)); fi\n"
+                "  printf '{\"pass\": %s, \"fail\": %s, \"results\": [\\n' \"$clean\" \"$crash\"\n"
+                "printf 'clean=%s crash=%s\\n' \"$clean\" \"$crash\"\n"
+                "[ \"$clean\" -eq 0 ]\n",
+                encoding="utf-8",
+            )
+            (repo_dir / "scripts" / "verify-one-by-one.sh").write_text(
+                "#!/bin/bash\n"
+                "pass=0; fail=0\n"
+                "  ok=$(awk -F'\\t' '$1 == \"RESULT\" { print $3 }' \"$scrap/out\")\n"
+                "  [ -n \"$ok\" ] || ok=false\n"
+                "  if [ \"$ok\" = true ]; then verdict=PASS; pass=$((pass+1)); "
+                "else verdict=FAIL; fail=$((fail+1)); fi\n"
+                "  printf '{\"pass\": %s, \"fail\": %s, \"results\": [\\n' \"$pass\" \"$fail\"\n"
+                "printf 'pass=%s fail=%s\\n' \"$pass\" \"$fail\"\n"
+                "[ \"$fail\" -eq 0 ]\n",
+                encoding="utf-8",
+            )
+
+            txn = repository.FileTransaction(repo_dir)
+            result = repository.repair_image(repo_dir, txn)
+            txn.commit()
+
+            self.assertIn("scripts/verify-one.sh", result["changed"])
+            self.assertIn("scripts/verify.sh", result["changed"])
+            self.assertIn("scripts/verify-one-by-one.sh", result["changed"])
+            one = (repo_dir / "scripts" / "verify-one.sh").read_text(encoding="utf-8")
+            verify = (repo_dir / "scripts" / "verify.sh").read_text(encoding="utf-8")
+            one_by_one = (repo_dir / "scripts" / "verify-one-by-one.sh").read_text(encoding="utf-8")
+            self.assertIn("status=${out%%", one)
+            self.assertIn("RESULT\\t%s\\t%s\\t%s\\t%s", one)
+            self.assertIn('[ "$status" = ERROR ] && exit 2', one)
+            self.assertIn("print $5", verify)
+            self.assertIn("clean=%s crash=%s error=%s", verify)
+            self.assertIn('[ "$clean" -eq 0 ] && [ "$error" -eq 0 ]', verify)
+            self.assertIn("status=$(awk", one_by_one)
+            self.assertIn("print $5", one_by_one)
+            self.assertIn("pass=%s fail=%s error=%s", one_by_one)
+            self.assertIn('[ "$fail" -eq 0 ] && [ "$error" -eq 0 ]', one_by_one)
+
+    def test_repair_verify_one_by_one_skips_patchless_entries(self):
+        import repository
+        source = (
+            "#!/bin/bash\n"
+            "pass=0; fail=0\n"
+            "while IFS=$'\\t' read -r id _decoder san alert _frame _poc patch _fc; do\n"
+            "  [ -n \"$id\" ] || continue\n"
+            "  if \"$FFDT_HOME/verify-one.sh\" \"$id\" --patched; then :; fi\n"
+            "done < <(awk -F'\\t' '!/^#/ && NF >= 8' \"$PAYLOAD/cases.tsv\")\n"
+            "printf 'pass=%s fail=%s\\n' \"$pass\" \"$fail\"\n"
+            "[ \"$fail\" -eq 0 ]\n"
+        )
+        repaired = repository._repair_verify_one_by_one(source)
+        self.assertIn('  [ -n "$patch" ] || continue', repaired)
+        self.assertLess(
+            repaired.index('[ -n "$patch" ] || continue'),
+            repaired.index('verify-one.sh'),
+        )
+        self.assertEqual(repository._repair_verify_one_by_one(repaired), repaired)
+
+    def test_triggered_without_patch_passes_with_verify_all_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "vul"
+            ff_repo = make_repo(target / "latest_data", "ffmpeg")
+            make_repo(target / "latest_data", "imagemagick")
+            mock_path, _, _ = _mock_payload(root, self.collections)
+            data = read_json(mock_path)
+            for item in data["ffmpeg"]["results"]:
+                if item.get("classification") == "triggered":
+                    item.pop("patch_path", None)
+                    item.pop("patch_content", None)
+                    item.pop("fix_commit", None)
+            write_json(mock_path, data)
+
+            report = pipeline.run_update(
+                FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                agent="mock", mock_results=mock_path,
+            )
+            self.assertFalse(report["errors"])
+            ff_summary = _find_repo(report, "ffmpeg")
+            self.assertEqual(ff_summary["verification"]["status"], "pass")
+            self.assertEqual(ff_summary["published"]["pocs_written"], 1)
+
+            entries = read_json(ff_repo / "payload" / "vulnerabilities.json")["vulnerabilities"]
+            triggered = next(
+                entry for entry in entries
+                if entry["origin"]["classification"] == "triggered"
+            )
+            self.assertEqual(triggered["patch"], "")
+            rows = [
+                line for line in (ff_repo / "payload" / "cases.tsv").read_text(
+                    encoding="utf-8"
+                ).splitlines()
+                if line and not line.startswith("#")
+            ]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].split("\t")[6], "")
+            self.assertEqual(list((ff_repo / "payload" / "patches").glob("*.patch")), [])
+
     def test_sync_snapshot_replaces_readonly_destination_and_stale_temp(self):
         import repository
         with tempfile.TemporaryDirectory() as td:
@@ -856,7 +1001,8 @@ class PipelineTests(unittest.TestCase):
                 "PASS upd-keep patch.patch\n"
                 "FAIL upd-bad1 patch.patch\n"
                 "FAIL upd-bad2 patch.patch\n"
-                "pass=1 fail=2\n",
+                "ERROR upd-err1 patch.patch\n"
+                "pass=1 fail=2 error=1\n",
                 encoding="utf-8",
             )
             result = {
@@ -864,7 +1010,7 @@ class PipelineTests(unittest.TestCase):
             }
             self.assertEqual(
                 verification.failed_case_ids(result),
-                ["upd-bad1", "upd-bad2"],
+                ["upd-bad1", "upd-bad2", "upd-err1"],
             )
 
     def test_only_night_window_boundaries(self):
@@ -1167,6 +1313,66 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(len(report["errors"]), 1)
             self.assertIn("must actually attempt PoC construction", report["errors"][0]["error"])
 
+    def test_agent_disputed_decoder_requires_existing_attempt_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "vul"
+            make_repo(target / "latest_data", "ffmpeg")
+            mock_path, _, _ = _mock_payload(root, self.collections)
+            data = read_json(mock_path)
+            for item in data["ffmpeg"]["results"]:
+                if item["classification"] == "disputed":
+                    item["reason"] = "candidate input was tested and stayed CLEAN"
+                    item["attempts"][0]["poc_path"] = "attempts/missing-poc.bin"
+            write_json(mock_path, data)
+            report = pipeline.run_update(
+                FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                agent="mock", mock_results=mock_path,
+            )
+            self.assertEqual(len(report["errors"]), 1)
+            self.assertIn("poc_path not found", report["errors"][0]["error"])
+
+    def test_agent_disputed_decoder_requires_iterative_attempts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "vul"
+            make_repo(target / "latest_data", "ffmpeg")
+            mock_path, _, _ = _mock_payload(root, self.collections)
+            data = read_json(mock_path)
+            for item in data["ffmpeg"]["results"]:
+                if item["classification"] == "disputed":
+                    item["reason"] = "candidate input was tested and stayed CLEAN"
+                    item["attempts"] = item["attempts"][:1]
+            write_json(mock_path, data)
+            report = pipeline.run_update(
+                FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                agent="mock", mock_results=mock_path,
+            )
+            self.assertEqual(len(report["errors"]), 1)
+            self.assertIn(
+                "at least 3 distinct candidate PoC attempts",
+                report["errors"][0]["error"],
+            )
+
+    def test_agent_disputed_decoder_requires_self_challenge(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "vul"
+            make_repo(target / "latest_data", "ffmpeg")
+            mock_path, _, _ = _mock_payload(root, self.collections)
+            data = read_json(mock_path)
+            for item in data["ffmpeg"]["results"]:
+                if item["classification"] == "disputed":
+                    item["reason"] = "candidate input was tested and stayed CLEAN"
+                    item["attempts"][0]["self_challenge"] = "未触发"
+            write_json(mock_path, data)
+            report = pipeline.run_update(
+                FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                agent="mock", mock_results=mock_path,
+            )
+            self.assertEqual(len(report["errors"]), 1)
+            self.assertIn("self_challenge must", report["errors"][0]["error"])
+
     def test_agent_duplicate_requires_duplicate_of(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -1186,6 +1392,191 @@ class PipelineTests(unittest.TestCase):
             )
             self.assertEqual(len(report["errors"]), 1)
             self.assertIn("must provide duplicate_of", report["errors"][0]["error"])
+
+    def test_validation_failure_retries_same_agent_with_validation_task(self):
+        import agents
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "vul"
+            make_repo(target / "latest_data", "ffmpeg")
+            make_repo(target / "latest_data", "imagemagick")
+            mock_path, ff_alerts, _ = _mock_payload(root, self.collections)
+            data = read_json(mock_path)
+            base_results = data["ffmpeg"]["results"]
+            bad_results = json.loads(json.dumps(base_results, ensure_ascii=False))
+            bad_results[0]["classification"] = "disputed"
+            bad_results[0]["reason"] = "本次未构造出可触发输入"
+            bad_results[0].pop("attempts", None)
+            data["ffmpeg"] = {
+                "attempts": [
+                    {"results": bad_results},
+                    {"results": base_results},
+                ]
+            }
+            write_json(mock_path, data)
+            fake_verification = {
+                "status": "pass",
+                "passed": True,
+                "runner": "mock",
+                "image": "mock-image",
+            }
+            with mock.patch.object(
+                pipeline.verification,
+                "run_repo_verification",
+                return_value=fake_verification,
+            ):
+                report = pipeline.run_update(
+                    FEEDBACK_MOCK, VERSION, target, tolerant=True,
+                    agent="mock", mock_results=mock_path,
+                    max_agent_attempts=3,
+                )
+            self.assertFalse(report["errors"])
+            ff_summary = _find_repo(report, "ffmpeg")
+            self.assertEqual(
+                [item["status"] for item in ff_summary["agent_attempts"]],
+                ["validation_failed", "pass"],
+            )
+            retry_dir = target / VERSION / "_agent" / "ffmpeg" / "attempt-2"
+            retry_task = read_json(retry_dir / "task.json")
+            self.assertEqual(retry_task["failure"]["kind"], "validation")
+            self.assertIn(
+                "must actually attempt PoC construction",
+                retry_task["validation_error"],
+            )
+            self.assertTrue((retry_dir / "previous_result.json").is_file())
+            self.assertTrue((retry_dir / "validation_error.txt").is_file())
+            retry_prompt = agents.build_prompt(retry_task)
+            self.assertIn("结果校验失败后的重试", retry_prompt)
+
+    def test_retry_task_keeps_session_id_in_prompt_and_task(self):
+        import agents
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo_dir = make_repo(root / "latest_data", "ffmpeg")
+            task = pipeline._build_retry_task(
+                "ffmpeg", repo_dir, {"alerts": []},
+                root / VERSION, VERSION, True, "icode",
+                2, 3, root / VERSION / "_reports" / "ffmpeg",
+                verification_result=None,
+                previous_raw={"results": []},
+                session_id="sess-abcdef123456",
+                validation_error="bad result",
+            )
+            self.assertEqual(task["resume_session_id"], "sess-abcdef123456")
+            self.assertEqual(task["failure"]["kind"], "validation")
+            prompt = agents.build_prompt(task)
+            self.assertIn("sess-abcdef123456", prompt)
+            self.assertIn("结果校验失败后的重试", prompt)
+            self.assertIn("继续使用上一次的 iCode 会话", prompt)
+
+    def test_icode_session_is_persisted_and_resumed_on_retry(self):
+        import agents
+        self.assertEqual(
+            agents._extract_icode_session_id(
+                'some log\n{"session_id": "sess-abc123", "result": "ok"}\n'
+            ),
+            "sess-abc123",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_py = root / "fake_icode.py"
+            fake_py.write_text(
+                "import json, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "pathlib.Path('args.txt').write_text(' '.join(args), encoding='utf-8')\n"
+                "payload = {'schema_version': 1, 'repo': 'ffmpeg', 'results': []}\n"
+                "pathlib.Path('result.json').write_text(json.dumps(payload), encoding='utf-8')\n"
+                "sid = 'sess-resumed' if '-s' in args else 'sess-first'\n"
+                "print(json.dumps({'session_id': sid, 'result': 'done'}))\n",
+                encoding="utf-8",
+            )
+            if os.name == "nt":
+                executable = root / "fake_icode.cmd"
+                executable.write_text(
+                    f'@echo off\r\n"{sys.executable}" "{fake_py}" %*\r\n',
+                    encoding="utf-8",
+                )
+            else:
+                executable = root / "fake_icode"
+                executable.write_text(
+                    f'#!/bin/sh\nexec "{sys.executable}" "{fake_py}" "$@"\n',
+                    encoding="utf-8",
+                )
+                executable.chmod(0o755)
+
+            def make_task(name, resume_session_id=""):
+                task_dir = root / name
+                task_dir.mkdir()
+                task = {
+                    "repo": "ffmpeg",
+                    "attempt": 1,
+                    "max_attempts": 3,
+                    "task_dir": str(task_dir),
+                    "output_path": str(task_dir / "result.json"),
+                    "repo_path": str(task_dir),
+                    "source_path": str(task_dir),
+                    "alerts": [],
+                    "requirements": {},
+                }
+                if resume_session_id:
+                    task["resume_session_id"] = resume_session_id
+                return task
+
+            options = {
+                "icode_bin": str(executable),
+                "agent_profile": "Code",
+                "agent_timeout": 30,
+            }
+            first = make_task("run1")
+            raw_first = agents._run_icode(first, options)
+            self.assertEqual(raw_first["results"], [])
+            first_args = (root / "run1" / "args.txt").read_text(encoding="utf-8").split()
+            self.assertNotIn("-s", first_args)
+            self.assertEqual(agents.read_agent_session(first), "sess-first")
+            self.assertTrue((root / "run1" / "icode.session.json").is_file())
+
+            second = make_task("run2", resume_session_id="sess-first")
+            raw_second = agents._run_icode(second, options)
+            self.assertEqual(raw_second["results"], [])
+            second_args = (root / "run2" / "args.txt").read_text(encoding="utf-8").split()
+            self.assertIn("-s", second_args)
+            self.assertIn("sess-first", second_args)
+            self.assertEqual(agents.read_agent_session(second), "sess-resumed")
+            session_data = read_json(root / "run2" / "icode.session.json")
+            self.assertEqual(session_data["resumed_from"], "sess-first")
+
+    def test_static_unreachable_reason_with_negated_unattempted_phrase_is_accepted(self):
+        import agents
+        with tempfile.TemporaryDirectory() as td:
+            alert = {
+                "iid": "i1",
+                "file_path": "libavcodec/diracdec.c",
+                "line": 100,
+                "function": "dirac_decode_frame",
+                "defect_id": "CWD-1",
+                "defect_name": "integer overflow",
+            }
+            reason = (
+                "初始化阶段存在更早的无条件 UB，任何输入都会先终止，"
+                "目标 harness 不可达，不是未尝试。"
+            )
+            raw = {
+                "results": [
+                    {
+                        "iid": "i1",
+                        "classification": "disputed",
+                        "reason": reason,
+                    }
+                ]
+            }
+            normalized = agents.validate_agent_results(
+                raw, {"task_dir": td, "repo_path": td}, [alert]
+            )
+            self.assertEqual(normalized["i1"]["classification"], "disputed")
+            self.assertFalse(agents._has_unattempted_disputed_wording(reason))
+            self.assertTrue(
+                agents._has_unattempted_disputed_wording("MLP 码流复杂，本次未构造出输入")
+            )
 
     def test_cli_parser_requires_policy_and_runs(self):
         parser = cli.build_parser()

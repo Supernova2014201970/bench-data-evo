@@ -498,12 +498,28 @@ def _build_task(repo, repo_dir, collection, version_dir, update_version, toleran
 
 def _build_retry_task(repo, repo_dir, collection, version_dir, update_version, tolerant,
                       agent_name, attempt, max_attempts, report_dir,
-                      verification_result, previous_raw):
+                      verification_result=None, previous_raw=None, session_id="",
+                      validation_error=""):
     task_dir = Path(version_dir) / "_agent" / safe_id(repo, "repo") / f"attempt-{attempt}"
     task_dir.mkdir(parents=True, exist_ok=True)
     previous_result_path = task_dir / "previous_result.json"
-    write_json(previous_result_path, previous_raw)
-    logs = _copy_failure_logs(report_dir, task_dir / "logs")
+    if previous_raw is not None:
+        write_json(previous_result_path, previous_raw)
+    logs = {}
+    if verification_result:
+        logs = _copy_failure_logs(report_dir, task_dir / "logs")
+    elif validation_error:
+        validation_error_path = task_dir / "validation_error.txt"
+        validation_error_path.write_text(
+            str(validation_error).rstrip() + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        logs = {"validation_error": str(validation_error_path.resolve())}
+    if validation_error:
+        failure = {"kind": "validation", "error": str(validation_error)}
+    else:
+        failure = _verification_failure_summary(verification_result or {})
     task = _task_base(
         repo, repo_dir, version_dir, update_version, tolerant, agent_name,
         attempt, max_attempts, task_dir, collection["alerts"],
@@ -512,7 +528,9 @@ def _build_retry_task(repo, repo_dir, collection, version_dir, update_version, t
         "kind": "repo_agent_retry",
         "previous_result_path": str(previous_result_path.resolve()),
         "logs": logs,
-        "failure": _verification_failure_summary(verification_result),
+        "failure": failure,
+        "validation_error": str(validation_error or ""),
+        "resume_session_id": str(session_id or "").strip(),
         "dockerfile": "image/Dockerfile",
         "forbidden_paths": [
             "payload/",
@@ -1064,6 +1082,9 @@ def _process_repo(collection, baseline, repo_dir, target_root, update_version,
         previous_fingerprint = None
         previous_details = ""
         stamped_existing = {}
+        session_id = ""
+        last_failure_type = ""
+        validation_error = ""
         for attempt in range(1, max_attempts + 1):
             if attempt > 1:
                 # Roll back the previous attempt completely (including agent edits
@@ -1083,11 +1104,20 @@ def _process_repo(collection, baseline, repo_dir, target_root, update_version,
                         attempt, max_attempts,
                     )
                 else:
+                    retry_verification = (
+                        verification_result if last_failure_type == "verification" else None
+                    )
+                    retry_validation_error = (
+                        validation_error if last_failure_type == "validation" else ""
+                    )
                     task = _build_retry_task(
                         repo, repo_dir, {**collection, "alerts": to_process},
                         version_dir, update_version, tolerant, agent_name,
                         attempt, max_attempts, report_dir,
-                        verification_result, raw,
+                        verification_result=retry_verification,
+                        previous_raw=raw,
+                        session_id=session_id,
+                        validation_error=retry_validation_error,
                     )
                 txn.backup_tree(repo_dir / "image")
                 txn.backup_tree(repo_dir / "scripts")
@@ -1102,33 +1132,67 @@ def _process_repo(collection, baseline, repo_dir, target_root, update_version,
                     f"(第 {attempt}/{max_attempts} 次) ...",
                     flush=True,
                 )
-                raw = agents.run_agent(agent_name, task, options)
-                results = _validate_agent_results(raw, task, to_process)
-                after_state = _file_state(repo_dir, IMAGE_REPAIR_DIRS)
-                after_critical = _critical_file_state(repo_dir, IMAGE_REPAIR_CRITICAL_FILES)
-                image_changes = sorted(
-                    path for path in set(before_state) | set(after_state)
-                    if before_state.get(path) != after_state.get(path)
-                )
-                critical_changed = sorted(
-                    path for path in set(before_critical) | set(after_critical)
-                    if before_critical.get(path) != after_critical.get(path)
-                )
-                if critical_changed:
-                    raise BenchError(
-                        f"{repo}: agent modified protected payload files: "
-                        f"{', '.join(critical_changed)}"
+                attempt_raw = None
+                try:
+                    attempt_raw = agents.run_agent(agent_name, task, options)
+                    raw = attempt_raw
+                    session_id = agents.read_agent_session(task) or session_id
+                    results = _validate_agent_results(raw, task, to_process)
+                    after_state = _file_state(repo_dir, IMAGE_REPAIR_DIRS)
+                    after_critical = _critical_file_state(repo_dir, IMAGE_REPAIR_CRITICAL_FILES)
+                    image_changes = sorted(
+                        path for path in set(before_state) | set(after_state)
+                        if before_state.get(path) != after_state.get(path)
                     )
-                protected_scripts_changed = sorted(
-                    set(image_changes) & set(IMAGE_REPAIR_PROTECTED_SCRIPTS)
-                )
-                if protected_scripts_changed:
-                    raise BenchError(
-                        f"{repo}: agent modified protected verification scripts: "
-                        f"{', '.join(protected_scripts_changed)}"
+                    critical_changed = sorted(
+                        path for path in set(before_critical) | set(after_critical)
+                        if before_critical.get(path) != after_critical.get(path)
                     )
+                    if critical_changed:
+                        raise BenchError(
+                            f"{repo}: agent modified protected payload files: "
+                            f"{', '.join(critical_changed)}"
+                        )
+                    protected_scripts_changed = sorted(
+                        set(image_changes) & set(IMAGE_REPAIR_PROTECTED_SCRIPTS)
+                    )
+                    if protected_scripts_changed:
+                        raise BenchError(
+                            f"{repo}: agent modified protected verification scripts: "
+                            f"{', '.join(protected_scripts_changed)}"
+                        )
+                except BenchError as exc:
+                    if attempt_raw is not None:
+                        raw = attempt_raw
+                    session_id = agents.read_agent_session(task) or session_id
+                    after_state = _file_state(repo_dir, IMAGE_REPAIR_DIRS)
+                    after_critical = _critical_file_state(repo_dir, IMAGE_REPAIR_CRITICAL_FILES)
+                    image_changes = sorted(
+                        path for path in set(before_state) | set(after_state)
+                        if before_state.get(path) != after_state.get(path)
+                    )
+                    if to_process:
+                        agent_attempts.append({
+                            "attempt": attempt,
+                            "task_path": task["task_path"],
+                            "result_path": task["output_path"],
+                            "image_changes": image_changes,
+                            "status": "validation_failed",
+                            "failure": {"kind": "validation", "error": str(exc)},
+                        })
+                        summary["agent_attempts"] = agent_attempts
+                    if attempt >= max_attempts:
+                        raise
+                    print(
+                        f"[{repo}] 第 {attempt}/{max_attempts} 次 agent 调用/结果校验失败："
+                        f"{str(exc)[:500]}；回滚后使用同一会话重试 ...",
+                        flush=True,
+                    )
+                    last_failure_type = "validation"
+                    validation_error = str(exc)
+                    continue
                 fingerprint = _results_fingerprint(results)
-                if attempt > 1 and not image_changes and fingerprint == previous_fingerprint:
+                if attempt > 1 and last_failure_type == "verification" and not image_changes and fingerprint == previous_fingerprint:
                     # No point calling the Agent again: it changed nothing and
                     # returned the same result. Reuse the previous failure
                     # evidence and perform per-item salvage below.
@@ -1293,6 +1357,8 @@ def _process_repo(collection, baseline, repo_dir, target_root, update_version,
                     f"agent 修复镜像/PoC 并重试 ...",
                     flush=True,
                 )
+                last_failure_type = "verification"
+                validation_error = ""
                 continue
 
             if not downgraded:

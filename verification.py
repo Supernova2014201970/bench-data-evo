@@ -106,6 +106,7 @@ def looks_like_download_failure(text):
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 CLEAN_CASE = re.compile(r"\bCLEAN\s+([A-Za-z0-9._-]+)\b")
 FAIL_CASE = re.compile(r"\bFAIL\s+([A-Za-z0-9._-]+)\b")
+ERROR_VERDICT = re.compile(r"^\s*ERROR\s+([A-Za-z0-9._-]+)\b", re.MULTILINE)
 
 
 def _read_text(path):
@@ -148,10 +149,17 @@ def failed_case_ids(result):
     # JSON reports (verify.sh stores pass=true for CLEAN/no-crash cases;
     # verify-one-by-one.sh stores pass=false for failed patch attribution).
     for row in _report_rows(verify_all):
-        if isinstance(row, dict) and row.get("poc") and row.get("pass") is True:
+        if not isinstance(row, dict) or not row.get("poc"):
+            continue
+        if row.get("pass") is True or str(row.get("status") or "").upper() in (
+            "CLEAN", "ERROR",
+        ):
             failed.add(str(row["poc"]))
     for row in _report_rows(one_by_one):
-        if isinstance(row, dict) and row.get("poc") and row.get("pass") is False:
+        if not isinstance(row, dict) or not row.get("poc"):
+            continue
+        status = str(row.get("status") or "").upper()
+        if row.get("pass") is False or status in ("CRASH", "ERROR"):
             failed.add(str(row["poc"]))
 
     # Container/build logs, which may exist even when the JSON report was not
@@ -160,8 +168,12 @@ def failed_case_ids(result):
         text = ANSI_ESCAPE.sub("", _read_text(path))
         for match in CLEAN_CASE.finditer(text):
             failed.add(match.group(1))
+        for match in ERROR_VERDICT.finditer(text):
+            failed.add(match.group(1))
     one_text = ANSI_ESCAPE.sub("", _read_text(one_by_one.get("log")))
     for match in FAIL_CASE.finditer(one_text):
+        failed.add(match.group(1))
+    for match in ERROR_VERDICT.finditer(one_text):
         failed.add(match.group(1))
     return sorted(failed)
 

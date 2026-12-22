@@ -125,7 +125,7 @@ Agent 只负责（一个仓库 Agent 统一负责）：
 - 对每条告警给出四分类之一（triggered / duplicate / false_positive / disputed）；
 - 对 triggered 提供 PoC 与可选的漏洞元数据/补丁信息。
 
-pipeline 负责把 Agent 结果写入仓库、执行固定镜像修复、构建镜像并运行容器内 verify-all/verify-one-by-one；失败时回滚并把失败日志交回同一个 Agent 重试。
+pipeline 负责把 Agent 结果写入仓库、执行固定镜像修复、构建镜像并运行容器内 verify-all/verify-one-by-one；调用/结果校验失败或验证失败时都会回滚并把失败信息交回同一个 Agent 重试，iCode 适配器保存并复用 `session_id`。
 
 ---
 
@@ -509,7 +509,7 @@ icode run -a <profile> -t prompt.md -C <task_dir> --json -q
 - 分类只能是 triggered / duplicate / false_positive / disputed；
 - duplicate 必须给出 `duplicate_of` 和 reason，且引用条目已有可用 PoC/case；
 - triggered 必须提供存在的 `poc_path`；
-- disputed 不提供 PoC；
+- disputed 不提供 PoC；必须按“构造 -> 目标镜像验证 -> 自问为什么没触发 -> 修改具体字段/分支再构造”的循环穷尽尝试，禁止只造一个候选就放弃；`libavcodec/` 下可达路径的 disputed 必须给出至少 3 个互不相同的 `attempts`（存在的 `poc_path`、非空 `command`、`CLEAN/CRASH/ERROR` 结果、存在的 `log_path`、非空 `self_challenge`，且至少一项 `CLEAN`）；只有证明目标 harness 入口不可达/未编译/缺 `extradata`、`channels`、`block_align` 等时才可只给静态证据，禁止用“未构造/时间不够”直接跳过；
 - 结果必须覆盖每个 iid，不能缺失、重复或出现未知 iid；
 - 结果写到 `result.json`。
 
@@ -546,9 +546,16 @@ python main.py update ... --agent mock --mock-results <results.json>
 8. `triggered` 必须有存在的 `poc_path`；
 9. `duplicate` 必须有 `duplicate_of`，且引用的已有条目必须已有可用 PoC/case；
 10. 有 `patch_path` 时必须存在；
-11. 非 triggered 的 `poc_path` 被清空（duplicate/disputed/false_positive 不带新 PoC）；duplicate 复用已有 PoC 并记为 published=duplicate。
+11. 非 triggered 的 `poc_path` 被清空（duplicate/disputed/false_positive 不带新 PoC）；duplicate 复用已有 PoC 并记为 published=duplicate；
+12. `libavcodec/` 下 disputed 若携带 `attempts`，每项必须为对象，`poc_path` 和 `log_path` 必须实际存在，`command` 非空，`result` 只能是 `CLEAN`/`CRASH`/`ERROR`，`self_challenge` 非空且不能是“未触发/已尝试/仍不可达”等空话，且至少有一项 `CLEAN`；路径可达时还必须至少 3 个不同的 `poc_path`（同文件重复不算迭代），路径不可达时 reason 必须命中静态不可达证据（不可达/未编译/禁用/extradata/channels/padding/harness 等）；仍拒绝“未构造/尚未构造/未尝试/时间不够/触发路径不明确”等措辞。
 
-任一校验失败都会导致当前仓库处理失败：修改回滚、baseline 不更新、告警重新保持 unrecognized。
+任一校验失败都会触发同一 Agent 的校验失败重试：pipeline 回滚本次修改，把校验错误、上一版 `result.json` 和同一个 iCode `session_id` 交给下一次 attempt，让 Agent 修正结果；连续 `--max-agent-attempts` 次（默认 3）仍校验失败时，当前仓库才处理失败：修改回滚、baseline 不更新、告警重新保持 unrecognized。
+
+校验失败重试与验证失败重试共用同一个仓库 Agent 和同一会话：
+- 第 1 次 `icode run` 的 stdout JSON 中提取 `session_id`，保存到 `_agent/<repo>/icode.session.json`；
+- 下一次 attempt 的 `task.json` 记录 `resume_session_id`，`_run_icode` 以 `icode run -s <session_id>` 恢复会话；
+- 校验失败任务的 `failure.kind = "validation"`，并在 `validation_error.txt` / prompt 中明确告诉 Agent 上一次校验错误；
+- 验证失败任务仍传递失败日志和 `previous_result.json`，行为与之前一致。
 
 校验后的单条结果会保留原始 Agent 返回的全部字段（包括 `analysis`、`no_poc_reason` 等额外字段），并写入逐告警分析文件。
 
@@ -767,10 +774,18 @@ test "$(ls /out | wc -l)" = N       # 仅 FFmpeg（lib.sh 按 sanitizer+decoder 
 
 ```text
 verify.sh 或 verify-all.sh     verify-all
-verify-one-by-one.sh           verify-one-by-one
+verify-one-by-one.sh           verify-one-by-one（仅带 patch 的条目）
 ```
 
 脚本通常位于 `/opt/ffdt` 或 `/opt/imdt`，并在镜像 `PATH` 中。程序不直接在宿主机运行验证脚本。
+
+验证脚本必须区分 `CLEAN` / `CRASH` / `ERROR`：
+
+- `verify-one.sh` 必须从 `run_poc` 的真实输出读取状态（`CLEAN`/`CRASH`/`ERROR`），没有 `RESULT` 输出时置 `status=ERROR` 并 `exit 2`；`RESULT` 行固定为 `RESULT\t<ID>\t<pass>\t<alert>\t<status>`；
+- `verify.sh` 分别解析并计数 `clean`/`crash`/`error`，日志汇总 `clean=X crash=Y error=Z`，JSON 报告包含 `clean/crash/error`；仅当 `clean=0` 且 `error=0` 时通过；
+- `verify-one-by-one.sh` 只验证 `cases.tsv` 中 patch 非空的条目（新增 triggered 条目不必提供 patch，由 verify-all 覆盖），分别计数 `pass`/`fail`/`error`，日志汇总 `pass=X fail=Y error=Z`，JSON 报告包含 `pass/fail/error`；仅当 `fail=0` 且 `error=0` 时通过；
+- `repository.repair_image` 会把旧版三个脚本自动修复为该约定（幂等），包括让 `verify-one-by-one.sh` 跳过空 patch 行，避免构建失败、PoC 路径不可达或 decoder 符号缺失被误计为 `CRASH`；
+- `verification.failed_case_ids` 同时解析 `CLEAN <id>`、`FAIL <id>`、`ERROR <id>` 及报告中的 `pass`/`status` 字段。
 
 #### 5.10.3 Docker 镜像构建与容器执行
 
@@ -818,16 +833,21 @@ docker run --rm --name bench-verify-<script>-<random> \
 同一个仓库 Agent 既负责构造 PoC，也负责镜像/构建环境修复。PoC 必须在目标仓库 Docker 镜像内触发；pipeline 每次把 Agent 结果写入仓库、执行固定规则修复，然后运行 `docker build` 和容器内验证。
 
 ```text
-第 1 次：调用仓库 Agent -> 写入结果 -> docker build + 容器验证
-   通过：提交并同步快照
-   失败且不是依赖下载失败：
-     -> txn.restore() 回滚本次全部修改
-     -> 保存上次 result 和失败日志到 _agent/<repo>/attempt-N/
-     -> 用同一个 Agent 执行第 N 次：可修 image/ 和 scripts/，也可修正 PoC/分类
-     -> 重新写入结果并验证
-     -> 最多 --max-agent-attempts 次（默认 3）
-     -> 若 Agent 既未改 image/ 和 scripts/，结果指纹也未变化，立即停止并复用上轮验证结果逐条降级
-     -> 重试耗尽仍失败：按 verify-all 的 CLEAN / verify-one-by-one 的 FAIL 提取失败条目，保留通过验证的 triggered PoC，仅把失败条目降级为 disputed（疑似）
+第 1 次：调用仓库 Agent
+   ├─ 调用/结果校验失败：
+   │    -> txn.restore() 回滚本次全部修改
+   │    -> 保存上一版 result、校验错误、resume_session_id 到 attempt-N/
+   │    -> 用同一个 Agent 会话重试（修正 result.json、attempts、self_challenge、理由等）
+   │    -> 最多 --max-agent-attempts 次（默认 3）；耗尽才判当前仓库失败
+   └─ 校验通过：写入结果 -> docker build + 容器验证
+        ├─ 通过：提交并同步快照
+        ├─ 失败且不是依赖下载失败：
+        │    -> txn.restore() 回滚本次全部修改
+        │    -> 保存上次 result、失败日志和 resume_session_id 到 attempt-N/
+        │    -> 用同一个 Agent 会话重试：可修 image/ 和 scripts/，也可修正 PoC/分类
+        │    -> 若 Agent 既未改 image/ 和 scripts/，结果指纹也未变化，立即停止并复用上轮验证结果逐条降级
+        │    -> 重试耗尽仍失败：按 verify-all 的 CLEAN / verify-one-by-one 的 FAIL 提取失败条目，保留通过验证的 triggered PoC，仅把失败条目降级为 disputed（疑似）
+        └─ 依赖下载失败：按已有规则降级
 ```
 
 重试记录保存在 `summary.agent_attempts`：
@@ -1149,8 +1169,8 @@ MANIFEST.md
 | 失败点 | 行为 |
 |---|---|
 | `collect_alerts` 字段缺失 | 启动阶段抛出 `BenchError`，CLI 返回 2 |
-| Agent 执行失败/超时 | 当前仓库失败，事务无修改，baseline 不更新 |
-| Agent 结果缺 iid/重复/未知/非法分类/缺 PoC | 当前仓库失败，baseline 不更新 |
+| Agent 执行失败/超时 | 回滚后用同一 iCode 会话重试（如果拿到了 session_id），最多 `--max-agent-attempts` 次；耗尽后当前仓库失败，事务无修改，baseline 不更新 |
+| Agent 结果缺 iid/重复/未知/非法分类/缺 PoC/违反 disputed 规则 | 回滚并把校验错误、上一版结果和 session_id 交给同一 Agent 重试，最多 `--max-agent-attempts` 次；耗尽后当前仓库失败，baseline 不更新 |
 | 漏洞仓缺少 `payload/vulnerabilities.json` | 在 `find_target_repos` 阶段不会进入目标仓；告警仓被跳过 |
 | Docker 不可用、镜像构建失败、verify-all / verify-one-by-one 容器失败/超时/缺失，且 Agent 重试耗尽 | 逐条降级：从 `CLEAN` / `FAIL` 日志或报告提取失败条目，保留通过验证的 triggered PoC，仅失败条目降级为 disputed/疑似（tolerant valid、no-tolerant invalid）；若无法解析逐条失败则降级本次全部 triggered；若失败条目无法映射到本次可降级条目，才整仓回滚、baseline 不更新、版本快照不更新、记录 failed、CLI 返回 1 |
 | 镜像构建失败且识别为依赖下载/网络错误（curl/SSL/DNS/连接超时/apt 下载失败） | 不回滚整个仓库；本次全部 triggered 条目降级为 disputed/no-PoC，tolerant 下 valid、no-tolerant 下 invalid；不写入 PoC 和 cases.tsv；baseline 记录 `downgraded_from=triggered`、`downgrade_reason`，分析保留原始 `poc_source` 与 `agent_result` |
@@ -1245,7 +1265,7 @@ python -m unittest discover -s tests -v
 
 1. **镜像修复是规则式 + 同一仓库 Agent 重试兜底**：固定规则处理已知的 FFmpeg Dockerfile/lib.sh/build.sh 修复；构建/验证失败后同一个 Agent 可分析日志并修改 `image/`、`scripts/`，也可修正 PoC 或分类，但不允许修改源码、payload 或削弱验证脚本。
 2. **Agent 输出 PoC/补丁由外部能力决定**：程序校验 PoC 存在、目标和验证脚本通过；无法程序化证明“最外层”，这依赖 prompt 约束和 Agent 执行质量。
-3. **verify-one-by-one 依赖补丁**：目标仓库脚本按 cases.tsv 逐条应用补丁；Agent 未提供补丁的新 triggered 条目会在该验证阶段失败，重试耗尽后按逐条降级标为 disputed/疑似，建议在 Agent 结果中补充 `patch_path` / `fix_commit` 以保留 PoC。
+3. **verify-one-by-one 只校验带 patch 的条目**：新增 triggered 条目不需要 patch，只由 verify-all 校验 PoC 在目标镜像内触发；带 patch 的既有条目仍逐条应用补丁验证，以确认补丁能消除对应触发。
 4. **版本快照复制整个仓库**：包含源码副本，仓库大时耗时/占用磁盘；这是为满足 latest_data 与 update_version 都完整一致的直接实现。
 5. **`render` 类工具没有对应仓库**：当前按 `skipped_repos` 记录并保留告警清单，不中断其他仓库。
 6. **patch-index 格式**：只更新已存在的 `payload/patch-index.json`，不凭空创建缺失文件。
